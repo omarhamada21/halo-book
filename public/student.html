@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>My Classes - MIMIR MARKING</title>
+<link rel="icon" type="image/jpeg" href="/mimir.jpg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/css/login.css">
+<style>
+  .auth-box { max-width: 560px; }
+  .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+  .item { border: 1px solid rgba(0,0,0,0.12); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+  .item-title { font-weight: 600; }
+  .item-sub { font-size: 13px; opacity: 0.7; }
+  .tag { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: rgba(0,0,0,0.06); white-space: nowrap; }
+  .link-btn { background: none; border: none; color: inherit; text-decoration: underline; cursor: pointer; padding: 0; font: inherit; }
+  section { margin-top: 18px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="auth-box">
+  <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px;">
+    <img src="/mimir.jpg" alt="Mimir" style="width: 38px; height: 38px; border-radius: 50%; object-fit: cover; object-position: top center;">
+    <div class="eyebrow" style="margin: 0;">Mimir Marking</div>
+  </div>
+
+  <!-- Signed out: register with a class code -->
+  <div id="signed-out" class="hidden">
+    <h1>Join your class</h1>
+    <form id="register-form">
+      <div class="form-group">
+        <label for="join-code">Class code</label>
+        <input type="text" id="join-code" placeholder="e.g. 7F3A2C" required autocomplete="off">
+      </div>
+      <div class="form-group">
+        <label for="full-name">Full name</label>
+        <input type="text" id="full-name" required autocomplete="name">
+      </div>
+      <div class="form-group">
+        <label for="username">Username</label>
+        <input type="text" id="username" placeholder="letters, numbers, . _ -" required autocomplete="username">
+      </div>
+      <div class="form-group">
+        <label for="password">Password</label>
+        <input type="password" id="password" placeholder="8+ chars, upper, lower, number, symbol" required autocomplete="new-password">
+      </div>
+      <button type="submit" class="submit-btn">Create student account</button>
+    </form>
+    <div id="register-msg" class="msg"></div>
+    <p style="margin-top: 14px;">Already have an account? <a href="/login.html">Sign in</a></p>
+  </div>
+
+  <!-- Signed in student -->
+  <div id="signed-in" class="hidden">
+    <div class="row">
+      <h1 id="welcome" style="margin: 0;">My classes</h1>
+      <button class="link-btn" id="logout-btn">Log out</button>
+    </div>
+
+    <section>
+      <div id="classes-list"></div>
+      <form id="join-form" class="row" style="margin-top: 8px;">
+        <input type="text" id="join-code-2" placeholder="Class code" required autocomplete="off" style="flex: 1;">
+        <button type="submit" class="submit-btn" style="width: auto; margin: 0;">Join</button>
+      </form>
+      <div id="join-msg" class="msg"></div>
+    </section>
+
+    <section>
+      <h2 style="font-size: 18px;">Assignments</h2>
+      <div id="assignments-list"></div>
+    </section>
+  </div>
+</div>
+<script src="/assets/js/student/student-home.js"></script>
+</body>
+</html>

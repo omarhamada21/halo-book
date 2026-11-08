@@ -4,7 +4,10 @@
     "type": "module",
     "main": "server.js",
     "scripts": {
-        "start": "node server.js"
+        "start": "node server.js",
+        "db:migrate": "node tools/db-migrate.mjs",
+        "db:import": "node tools/import-legacy.mjs",
+        "test:tenancy": "node tests/integration/test_org_isolation.mjs"
     },
     "dependencies": {
         "@aws-sdk/client-s3": "^3.1137.0",

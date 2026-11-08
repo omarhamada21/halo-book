@@ -1,10 +1,25 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
 import jwt from 'jsonwebtoken';
+import { createClient } from '@libsql/client';
+import { runMigrations } from '../../src/db/migrate.js';
+
+// Throwaway database so the test never reads or writes the database in TURSO_DATABASE_URL
+const dbFile = path.join(os.tmpdir(), `halo-option-images-${process.pid}-${Date.now()}.db`);
 
 async function run() {
   console.log('--- STARTING INTEGRATION VERIFICATION ON PORT 3008 ---');
+
+  const testDb = createClient({ url: `file:${dbFile}` });
+  await runMigrations(testDb, () => {});
+  await testDb.batch([
+    "INSERT INTO users (id, username, email, full_name, role, status) VALUES (1, 'root', 'ohamada2117@gmail.com', 'Root', 'root', 'approved')",
+    "INSERT INTO orgs (id, name, type) VALUES (1, 'Root Workspace', 'private_teacher')",
+    "INSERT INTO org_members (org_id, user_id, role) VALUES (1, 1, 'admin')"
+  ], 'write');
+  testDb.close();
 
   const secret = process.env.JWT_SECRET || 'halo-book-secret-key-change-in-production';
   // Generate test JWT for approved user
@@ -15,7 +30,7 @@ async function run() {
   );
 
   console.log('1. Launching server on PORT 3008...');
-  const env = { ...process.env, PORT: '3008', JWT_SECRET: secret };
+  const env = { ...process.env, PORT: '3008', JWT_SECRET: secret, TURSO_DATABASE_URL: `file:${dbFile}`, TURSO_AUTH_TOKEN: '' };
   const serverProcess = spawn('node', ['server.js'], { env, cwd: process.cwd() });
 
   let serverStarted = false;
@@ -75,7 +90,7 @@ async function run() {
 
   const uploadRes1 = await fetch('http://127.0.0.1:3008/api/online-tests/upload-option-image', {
     method: 'POST',
-    headers: { 'Cookie': `halo_token=${token}`, 'Authorization': `Bearer ${token}` },
+    headers: { 'Cookie': `halo_token=${token}`, 'Authorization': `Bearer ${token}`, 'X-Org-Id': '1' },
     body: form1
   });
 
@@ -102,7 +117,7 @@ async function run() {
 
   const uploadRes2 = await fetch('http://127.0.0.1:3008/api/mcq/upload-option-image', {
     method: 'POST',
-    headers: { 'Cookie': `halo_token=${token}`, 'Authorization': `Bearer ${token}` },
+    headers: { 'Cookie': `halo_token=${token}`, 'Authorization': `Bearer ${token}`, 'X-Org-Id': '1' },
     body: form2
   });
 
@@ -142,6 +157,10 @@ async function run() {
   console.log('========================================');
   process.exit(0);
 }
+
+process.on('exit', () => {
+  for (const suffix of ['', '-wal', '-shm']) fs.rmSync(dbFile + suffix, { force: true });
+});
 
 run().catch((err) => {
   console.error('Integration test failure:', err);

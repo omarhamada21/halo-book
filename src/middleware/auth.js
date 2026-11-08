@@ -2,12 +2,55 @@ import jwt from 'jsonwebtoken';
 import { JWT_SECRET, isRootUser, isAdminEmail } from '../config/env.js';
 import { db } from '../db/client.js';
 
-// ----------------- AUTHENTICATION & ACCESS CONTROL -----------------
-// Verifies JWT signature from cookie/header, loads fresh DB user state, and enforces active authorization.
-// Auto-promotes configured ROOT_EMAIL and ADMIN_EMAILS so designated admins retain elevated privileges across redeploys.
+function isApiRequest(req) {
+  return (req.originalUrl && req.originalUrl.startsWith('/api/')) || req.path.startsWith('/api/');
+}
+
+function readToken(req) {
+  return req.cookies.halo_token || (req.headers['authorization'] && req.headers['authorization'].split(' ')[1]);
+}
+
+// Loads fresh DB state for the token's user and applies ROOT_EMAIL / ADMIN_EMAIL auto-promotion.
+const TOKEN_CLOCK_SLACK_MS = 5 * 60 * 1000;
+
+async function loadUserFromToken(token) {
+  const decoded = jwt.verify(token, JWT_SECRET);
+  const result = await db.execute({
+    sql: 'SELECT id, full_name, username, email, status, role, created_at FROM users WHERE id = ? AND deleted_at IS NULL',
+    args: [Number(decoded.id)]
+  });
+  const dbUser = result.rows[0];
+  if (!dbUser) return null;
+
+  // A token signed before this account existed was issued for someone else who had the same id
+  // (e.g. a cookie from before a database reset). Slack covers clock skew between app and DB.
+  const createdMs = Date.parse(`${String(dbUser.created_at).replace(' ', 'T')}Z`);
+  if (decoded.iat && Number.isFinite(createdMs) && decoded.iat * 1000 < createdMs - TOKEN_CLOCK_SLACK_MS) return null;
+
+  const user = {
+    id: Number(dbUser.id),
+    name: dbUser.full_name,
+    username: dbUser.username,
+    email: dbUser.email,
+    status: dbUser.status,
+    role: dbUser.role
+  };
+
+  if (isRootUser(user.email) && user.role !== 'root') {
+    await db.execute({ sql: "UPDATE users SET role = 'root', status = 'approved' WHERE id = ?", args: [user.id] });
+    user.role = 'root';
+    user.status = 'approved';
+  } else if (isAdminEmail(user.email) && user.role === 'teacher') {
+    await db.execute({ sql: "UPDATE users SET role = 'admin', status = 'approved' WHERE id = ?", args: [user.id] });
+    user.role = 'admin';
+    user.status = 'approved';
+  }
+  return user;
+}
+
 async function authenticateToken(req, res, next) {
-  const token = req.cookies.halo_token || (req.headers['authorization'] && req.headers['authorization'].split(' ')[1]);
-  const isApi = (req.originalUrl && req.originalUrl.startsWith('/api/')) || req.path.startsWith('/api/');
+  const token = readToken(req);
+  const isApi = isApiRequest(req);
 
   if (!token) {
     if (isApi) return res.status(401).json({ success: false, error: 'Authentication required. Please log in.' });
@@ -15,39 +58,13 @@ async function authenticateToken(req, res, next) {
   }
 
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
-    const result = await db.execute({
-      sql: 'SELECT id, name, email, status, role FROM users WHERE id = ?',
-      args: [Number(decoded.id)]
-    });
-
-    const dbUser = result.rows[0];
-    if (!dbUser) {
+    const user = await loadUserFromToken(token);
+    if (!user) {
       res.clearCookie('halo_token');
       if (isApi) return res.status(401).json({ success: false, error: 'Authentication required. Please log in.' });
       return res.redirect('/login.html');
     }
-
-    const userObj = {
-      id: Number(dbUser.id),
-      name: dbUser.name,
-      email: dbUser.email,
-      status: dbUser.status,
-      role: dbUser.role
-    };
-
-    // Auto-promotes users matching ROOT_EMAIL / ADMIN_EMAILS to maintain authority without requiring manual DB interventions
-    if (isRootUser(userObj.email) && userObj.role !== 'root') {
-      await db.execute({ sql: "UPDATE users SET role = 'root', status = 'approved' WHERE id = ?", args: [userObj.id] });
-      userObj.role = 'root';
-      userObj.status = 'approved';
-    } else if (isAdminEmail(userObj.email) && userObj.role === 'teacher') {
-      await db.execute({ sql: "UPDATE users SET role = 'admin', status = 'approved' WHERE id = ?", args: [userObj.id] });
-      userObj.role = 'admin';
-      userObj.status = 'approved';
-    }
-
-    req.user = userObj;
+    req.user = user;
     next();
   } catch (err) {
     if (isApi) return res.status(403).json({ success: false, error: 'Session expired. Please log in again.' });
@@ -55,10 +72,20 @@ async function authenticateToken(req, res, next) {
   }
 }
 
+// For public routes: identifies a logged-in user when there is one, never rejects.
+async function resolveOptionalUser(req) {
+  const token = readToken(req);
+  if (!token) return null;
+  try {
+    return await loadUserFromToken(token);
+  } catch (_) {
+    return null;
+  }
+}
+
 function requireApprovedUser(req, res, next) {
   if (['root', 'admin'].includes(req.user?.role) || req.user?.status === 'approved') return next();
-  const isApi = (req.originalUrl && req.originalUrl.startsWith('/api/')) || req.path.startsWith('/api/');
-  if (isApi) {
+  if (isApiRequest(req)) {
     return res.status(403).json({ success: false, error: 'Your account is pending approval.' });
   }
   return res.status(403).json({ error: 'Access Denied: Your account is pending authorization by an administrator.' });
@@ -66,8 +93,7 @@ function requireApprovedUser(req, res, next) {
 
 function requireAdmin(req, res, next) {
   if (!req.user || !['root', 'admin'].includes(req.user.role)) {
-    const isApi = (req.originalUrl && req.originalUrl.startsWith('/api/')) || req.path.startsWith('/api/');
-    if (isApi) {
+    if (isApiRequest(req)) {
       return res.status(403).json({ success: false, error: 'Administrator authorization required.' });
     }
     return res.status(403).json({ error: 'Administrator authorization required.' });
@@ -75,4 +101,4 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-export { authenticateToken, requireApprovedUser, requireAdmin };
+export { authenticateToken, resolveOptionalUser, requireApprovedUser, requireAdmin };

@@ -10,7 +10,13 @@ const ai = new GoogleGenAI({
 // Falls back from gemini-3.6-flash (primary, high speed & quality) to gemini-3.5-flash to prevent outages if the primary model degrades.
 // Retries only on transient capacity/rate errors (500, 503, high demand, quota) where backoff helps, skipping non-recoverable 4xx errors.
 async function callGemini(inputPayload, configOverride = null) {
+  return (await callGeminiDetailed(inputPayload, configOverride)).text;
+}
+
+// Same as callGemini, plus the metadata recorded in ai_runs (model actually used, token usage, latency).
+async function callGeminiDetailed(inputPayload, configOverride = null) {
   const models = ['gemini-3.6-flash', 'gemini-3.5-flash'];
+  const startedAt = Date.now();
   let lastErr;
 
   const defaultConfig = {
@@ -52,7 +58,14 @@ async function callGemini(inputPayload, configOverride = null) {
           contents: inputPayload,
           config: activeConfig
         });
-        return response.text;
+        const usage = response.usageMetadata || {};
+        return {
+          text: response.text,
+          model: modelName,
+          inputTokens: usage.promptTokenCount ?? null,
+          outputTokens: usage.candidatesTokenCount ?? null,
+          latencyMs: Date.now() - startedAt
+        };
       } catch (err) {
         const errMsg = err.message || '';
         console.warn(`[${modelName} attempt ${attempt + 1}] Notice: ${errMsg}`);
@@ -66,7 +79,9 @@ async function callGemini(inputPayload, configOverride = null) {
       }
     }
   }
+  lastErr.latencyMs = Date.now() - startedAt;
+  lastErr.model = models[models.length - 1];
   throw lastErr;
 }
 
-export { ai, callGemini };
+export { ai, callGemini, callGeminiDetailed };

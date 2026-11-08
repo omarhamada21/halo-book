@@ -4,17 +4,24 @@ import { getMissingFilebaseEnvVars, uploadAudioToFilebase, generateSignedAudioUr
 import { isInvalidOrCollidedDeviceId } from '../../lib/deviceId.js';
 import { isImage, isPdf } from '../../lib/fileTypes.js';
 import { extractText } from '../../lib/text.js';
-import { authenticateToken, requireApprovedUser } from '../../middleware/auth.js';
+import { authenticateToken, requireApprovedUser, resolveOptionalUser } from '../../middleware/auth.js';
+import { canManage, staffOnly } from '../../middleware/tenant.js';
 import { getClientIp, rateLimit } from '../../middleware/rateLimit.js';
 import { mcqUpload } from '../../middleware/uploads.js';
 import { transcribeListeningAudio, generateUniqueMcqCode } from './mcq.helpers.js';
+
+const staff = [authenticateToken, requireApprovedUser, ...staffOnly];
+
+// Teacher-side guard: the test must belong to the caller's org and (unless org admin) to the caller
+function canAccessTest(req, test) {
+  return Number(test.org_id) === req.ctx.orgId && canManage(req, test.teacher_id);
+}
 
 export function registerMcqRoutes(app) {
 
 app.post(
   '/api/mcq/generate',
-  authenticateToken,
-  requireApprovedUser,
+  ...staff,
   (req, res, next) => {
     mcqUpload.any()(req, res, (err) => {
       if (err) {
@@ -337,9 +344,9 @@ ${markingSchemePromptAddon}`;
         try {
           testCode = await generateUniqueMcqCode();
           const testInsert = await db.execute({
-            sql: `INSERT INTO mcq_tests (teacher_id, title, audio_path, transcript, deadline, status, code, max_plays)
-                  VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)`,
-            args: [req.user.id, title.trim(), audioPath, audioTranscript, deadlineVal, testCode, maxPlays]
+            sql: `INSERT INTO mcq_tests (org_id, teacher_id, title, audio_path, transcript, deadline, status, code, max_plays)
+                  VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?)`,
+            args: [req.ctx.orgId, req.user.id, title.trim(), audioPath, audioTranscript, deadlineVal, testCode, maxPlays]
           });
           testId = Number(testInsert.lastInsertRowid);
           break;
@@ -376,7 +383,7 @@ ${markingSchemePromptAddon}`;
       }
 
       const testRowRes = await db.execute({
-        sql: 'SELECT id, teacher_id, title, audio_path, transcript, deadline, status, code, created_at, max_plays FROM mcq_tests WHERE id = ?',
+        sql: 'SELECT org_id, id, teacher_id, title, audio_path, transcript, deadline, status, code, created_at, max_plays FROM mcq_tests WHERE id = ?',
         args: [testId]
       });
 
@@ -407,22 +414,17 @@ ${markingSchemePromptAddon}`;
 
 // 1. GET /api/mcq/teacher/tests - List all MCQ tests for teacher with attempt counts
 // NOTE: Registered BEFORE /api/mcq/:testId so Express does not parse 'teacher' as a testId
-app.get('/api/mcq/teacher/tests', authenticateToken, requireApprovedUser, async (req, res) => {
+app.get('/api/mcq/teacher/tests', ...staff, async (req, res) => {
   try {
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-    const query = isElevated
-      ? `SELECT t.id, t.code, t.title, t.deadline, t.status, t.created_at,
-                (SELECT COUNT(*) FROM mcq_attempts WHERE test_id = t.id) as attempt_count
-         FROM mcq_tests t
-         ORDER BY t.id DESC`
-      : `SELECT t.id, t.code, t.title, t.deadline, t.status, t.created_at,
-                (SELECT COUNT(*) FROM mcq_attempts WHERE test_id = t.id) as attempt_count
-         FROM mcq_tests t
-         WHERE t.teacher_id = ?
-         ORDER BY t.id DESC`;
-
-    const args = isElevated ? [] : [req.user.id];
-    const testsRes = await db.execute({ sql: query, args });
+    const isOrgAdmin = req.ctx.role === 'admin';
+    const testsRes = await db.execute({
+      sql: `SELECT t.id, t.code, t.title, t.deadline, t.status, t.created_at,
+                   (SELECT COUNT(*) FROM mcq_attempts WHERE test_id = t.id) as attempt_count
+            FROM mcq_tests t
+            WHERE t.org_id = ?${isOrgAdmin ? '' : ' AND t.teacher_id = ?'}
+            ORDER BY t.id DESC`,
+      args: isOrgAdmin ? [req.ctx.orgId] : [req.ctx.orgId, req.user.id]
+    });
 
     return res.json({
       success: true,
@@ -435,7 +437,7 @@ app.get('/api/mcq/teacher/tests', authenticateToken, requireApprovedUser, async 
 });
 
 // 2. GET /api/mcq/:code/attempts - View all student attempts and question key for an MCQ test
-app.get('/api/mcq/:code/attempts', authenticateToken, requireApprovedUser, async (req, res) => {
+app.get('/api/mcq/:code/attempts', ...staff, async (req, res) => {
   try {
     const code = (req.params.code || '').trim();
     if (!code) {
@@ -443,7 +445,7 @@ app.get('/api/mcq/:code/attempts', authenticateToken, requireApprovedUser, async
     }
 
     const testRes = await db.execute({
-      sql: 'SELECT id, code, title, audio_path, transcript, deadline, status, teacher_id FROM mcq_tests WHERE code = ?',
+      sql: 'SELECT org_id, id, code, title, audio_path, transcript, deadline, status, teacher_id FROM mcq_tests WHERE code = ?',
       args: [code]
     });
     const test = testRes.rows[0];
@@ -451,8 +453,7 @@ app.get('/api/mcq/:code/attempts', authenticateToken, requireApprovedUser, async
       return res.status(404).json({ error: 'MCQ test not found.' });
     }
 
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-    if (Number(test.teacher_id) !== Number(req.user.id) && !isElevated) {
+    if (!canAccessTest(req, test)) {
       return res.status(403).json({ error: 'Unauthorized to view attempts for this test.' });
     }
 
@@ -536,7 +537,7 @@ app.get('/api/mcq/:code/attempts', authenticateToken, requireApprovedUser, async
 });
 
 // 3. DELETE /api/mcq/:code/attempts/:attemptId - Delete single student attempt strictly by numeric ID
-app.delete('/api/mcq/:code/attempts/:attemptId', authenticateToken, requireApprovedUser, async (req, res) => {
+app.delete('/api/mcq/:code/attempts/:attemptId', ...staff, async (req, res) => {
   try {
     const code = (req.params.code || '').trim();
     const attemptId = parseInt(req.params.attemptId, 10);
@@ -545,7 +546,7 @@ app.delete('/api/mcq/:code/attempts/:attemptId', authenticateToken, requireAppro
     }
 
     const testRes = await db.execute({
-      sql: 'SELECT id, teacher_id FROM mcq_tests WHERE code = ?',
+      sql: 'SELECT org_id, id, teacher_id FROM mcq_tests WHERE code = ?',
       args: [code]
     });
     const test = testRes.rows[0];
@@ -553,8 +554,7 @@ app.delete('/api/mcq/:code/attempts/:attemptId', authenticateToken, requireAppro
       return res.status(404).json({ error: 'MCQ test not found.' });
     }
 
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-    if (Number(test.teacher_id) !== Number(req.user.id) && !isElevated) {
+    if (!canAccessTest(req, test)) {
       return res.status(403).json({ error: 'Unauthorized to delete attempts for this test.' });
     }
 
@@ -578,7 +578,7 @@ app.delete('/api/mcq/:code/attempts/:attemptId', authenticateToken, requireAppro
 });
 
 // 4. POST /api/mcq/:testId/attempts/:attemptId/diagnose - Universal Listening Skills Diagnostic Engine
-app.post('/api/mcq/:testId/attempts/:attemptId/diagnose', authenticateToken, requireApprovedUser, async (req, res) => {
+app.post('/api/mcq/:testId/attempts/:attemptId/diagnose', ...staff, async (req, res) => {
   try {
     const testParam = req.params.testId;
     const attemptId = parseInt(req.params.attemptId, 10);
@@ -589,8 +589,8 @@ app.post('/api/mcq/:testId/attempts/:attemptId/diagnose', authenticateToken, req
     // Lookup test by numeric id or code
     const isNumericId = !isNaN(parseInt(testParam, 10)) && String(parseInt(testParam, 10)) === String(testParam).trim();
     const testQuery = isNumericId
-      ? 'SELECT id, code, title, audio_path, transcript, teacher_id FROM mcq_tests WHERE id = ?'
-      : 'SELECT id, code, title, audio_path, transcript, teacher_id FROM mcq_tests WHERE code = ?';
+      ? 'SELECT org_id, id, code, title, audio_path, transcript, teacher_id FROM mcq_tests WHERE id = ?'
+      : 'SELECT org_id, id, code, title, audio_path, transcript, teacher_id FROM mcq_tests WHERE code = ?';
     const testArg = isNumericId ? parseInt(testParam, 10) : String(testParam).trim();
 
     const testRes = await db.execute({ sql: testQuery, args: [testArg] });
@@ -599,8 +599,7 @@ app.post('/api/mcq/:testId/attempts/:attemptId/diagnose', authenticateToken, req
       return res.status(404).json({ success: false, error: 'MCQ assessment not found.' });
     }
 
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-    if (Number(test.teacher_id) !== Number(req.user.id) && !isElevated) {
+    if (!canAccessTest(req, test)) {
       return res.status(403).json({ success: false, error: 'Unauthorized to run diagnostics on this test.' });
     }
 
@@ -880,7 +879,7 @@ Return a JSON object with a "diagnostics" array containing an entry for every mi
 // ----------------- STAGE 2: TEACHER REVIEW & PUBLISH ENDPOINTS -----------------
 
 // 1. GET /api/mcq/:testId - Teacher view of test, questions, and fresh signed audio URL
-app.get('/api/mcq/:testId', authenticateToken, requireApprovedUser, async (req, res) => {
+app.get('/api/mcq/:testId', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     if (isNaN(testId) || testId <= 0) {
@@ -888,7 +887,7 @@ app.get('/api/mcq/:testId', authenticateToken, requireApprovedUser, async (req, 
     }
 
     const testRes = await db.execute({
-      sql: 'SELECT id, teacher_id, title, audio_path, transcript, deadline, status, code, created_at, max_plays FROM mcq_tests WHERE id = ?',
+      sql: 'SELECT org_id, id, teacher_id, title, audio_path, transcript, deadline, status, code, created_at, max_plays FROM mcq_tests WHERE id = ?',
       args: [testId]
     });
 
@@ -897,8 +896,7 @@ app.get('/api/mcq/:testId', authenticateToken, requireApprovedUser, async (req, 
       return res.status(404).json({ error: 'MCQ test not found.' });
     }
 
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-    if (Number(test.teacher_id) !== Number(req.user.id) && !isElevated) {
+    if (!canAccessTest(req, test)) {
       return res.status(403).json({ error: 'Unauthorized to view this MCQ test.' });
     }
 
@@ -971,7 +969,7 @@ app.get('/api/mcq/:testId', authenticateToken, requireApprovedUser, async (req, 
 });
 
 // 2. PATCH /api/mcq/:testId/questions/:questionId - Edit question details
-app.patch('/api/mcq/:testId/questions/:questionId', authenticateToken, requireApprovedUser, async (req, res) => {
+app.patch('/api/mcq/:testId/questions/:questionId', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     const questionId = parseInt(req.params.questionId, 10);
@@ -980,7 +978,7 @@ app.patch('/api/mcq/:testId/questions/:questionId', authenticateToken, requireAp
     }
 
     const testRes = await db.execute({
-      sql: 'SELECT id, teacher_id FROM mcq_tests WHERE id = ?',
+      sql: 'SELECT org_id, id, teacher_id FROM mcq_tests WHERE id = ?',
       args: [testId]
     });
     const test = testRes.rows[0];
@@ -988,8 +986,7 @@ app.patch('/api/mcq/:testId/questions/:questionId', authenticateToken, requireAp
       return res.status(404).json({ error: 'MCQ test not found.' });
     }
 
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-    if (Number(test.teacher_id) !== Number(req.user.id) && !isElevated) {
+    if (!canAccessTest(req, test)) {
       return res.status(403).json({ error: 'Unauthorized to edit questions for this test.' });
     }
 
@@ -1106,7 +1103,7 @@ app.patch('/api/mcq/:testId/questions/:questionId', authenticateToken, requireAp
 });
 
 // 3. POST /api/mcq/:testId/questions - Add a blank question to test
-app.post('/api/mcq/:testId/questions', authenticateToken, requireApprovedUser, async (req, res) => {
+app.post('/api/mcq/:testId/questions', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     if (isNaN(testId) || testId <= 0) {
@@ -1114,7 +1111,7 @@ app.post('/api/mcq/:testId/questions', authenticateToken, requireApprovedUser, a
     }
 
     const testRes = await db.execute({
-      sql: 'SELECT id, teacher_id FROM mcq_tests WHERE id = ?',
+      sql: 'SELECT org_id, id, teacher_id FROM mcq_tests WHERE id = ?',
       args: [testId]
     });
     const test = testRes.rows[0];
@@ -1122,8 +1119,7 @@ app.post('/api/mcq/:testId/questions', authenticateToken, requireApprovedUser, a
       return res.status(404).json({ error: 'MCQ test not found.' });
     }
 
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-    if (Number(test.teacher_id) !== Number(req.user.id) && !isElevated) {
+    if (!canAccessTest(req, test)) {
       return res.status(403).json({ error: 'Unauthorized to add questions to this test.' });
     }
 
@@ -1161,7 +1157,7 @@ app.post('/api/mcq/:testId/questions', authenticateToken, requireApprovedUser, a
 });
 
 // 4. DELETE /api/mcq/:testId/questions/:questionId - Delete question from test
-app.delete('/api/mcq/:testId/questions/:questionId', authenticateToken, requireApprovedUser, async (req, res) => {
+app.delete('/api/mcq/:testId/questions/:questionId', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     const questionId = parseInt(req.params.questionId, 10);
@@ -1170,7 +1166,7 @@ app.delete('/api/mcq/:testId/questions/:questionId', authenticateToken, requireA
     }
 
     const testRes = await db.execute({
-      sql: 'SELECT id, teacher_id FROM mcq_tests WHERE id = ?',
+      sql: 'SELECT org_id, id, teacher_id FROM mcq_tests WHERE id = ?',
       args: [testId]
     });
     const test = testRes.rows[0];
@@ -1178,8 +1174,7 @@ app.delete('/api/mcq/:testId/questions/:questionId', authenticateToken, requireA
       return res.status(404).json({ error: 'MCQ test not found.' });
     }
 
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-    if (Number(test.teacher_id) !== Number(req.user.id) && !isElevated) {
+    if (!canAccessTest(req, test)) {
       return res.status(403).json({ error: 'Unauthorized to delete questions from this test.' });
     }
 
@@ -1200,7 +1195,7 @@ app.delete('/api/mcq/:testId/questions/:questionId', authenticateToken, requireA
 });
 
 // 5. POST /api/mcq/:testId/publish - Integrity check and publish test
-app.post('/api/mcq/:testId/publish', authenticateToken, requireApprovedUser, async (req, res) => {
+app.post('/api/mcq/:testId/publish', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     if (isNaN(testId) || testId <= 0) {
@@ -1208,7 +1203,7 @@ app.post('/api/mcq/:testId/publish', authenticateToken, requireApprovedUser, asy
     }
 
     const testRes = await db.execute({
-      sql: 'SELECT id, teacher_id, title, code, status FROM mcq_tests WHERE id = ?',
+      sql: 'SELECT org_id, id, teacher_id, title, code, status FROM mcq_tests WHERE id = ?',
       args: [testId]
     });
     const test = testRes.rows[0];
@@ -1216,8 +1211,7 @@ app.post('/api/mcq/:testId/publish', authenticateToken, requireApprovedUser, asy
       return res.status(404).json({ error: 'MCQ test not found.' });
     }
 
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-    if (Number(test.teacher_id) !== Number(req.user.id) && !isElevated) {
+    if (!canAccessTest(req, test)) {
       return res.status(403).json({ error: 'Unauthorized to publish this test.' });
     }
 
@@ -1291,7 +1285,7 @@ app.post('/api/mcq/:testId/publish', authenticateToken, requireApprovedUser, asy
 });
 
 // 6. DELETE /api/mcq/:testId - Complete deletion of MCQ test, related rows, and S3 audio
-app.delete('/api/mcq/:testId', authenticateToken, requireApprovedUser, async (req, res) => {
+app.delete('/api/mcq/:testId', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     if (isNaN(testId) || testId <= 0) {
@@ -1299,7 +1293,7 @@ app.delete('/api/mcq/:testId', authenticateToken, requireApprovedUser, async (re
     }
 
     const testRes = await db.execute({
-      sql: 'SELECT id, teacher_id, audio_path FROM mcq_tests WHERE id = ?',
+      sql: 'SELECT org_id, id, teacher_id, audio_path FROM mcq_tests WHERE id = ?',
       args: [testId]
     });
     const test = testRes.rows[0];
@@ -1307,8 +1301,7 @@ app.delete('/api/mcq/:testId', authenticateToken, requireApprovedUser, async (re
       return res.status(404).json({ error: 'MCQ test not found.' });
     }
 
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-    if (Number(test.teacher_id) !== Number(req.user.id) && !isElevated) {
+    if (!canAccessTest(req, test)) {
       return res.status(403).json({ error: 'Unauthorized to delete this MCQ test.' });
     }
 
@@ -1343,21 +1336,12 @@ app.delete('/api/mcq/:testId', authenticateToken, requireApprovedUser, async (re
       await deleteStorageFiles(filesToDelete);
     }
 
-    // Manual cascade deletion because foreign_keys pragma is OFF
-    await db.execute({
-      sql: 'DELETE FROM mcq_attempts WHERE test_id = ?',
-      args: [testId]
-    });
-
-    await db.execute({
-      sql: 'DELETE FROM mcq_questions WHERE test_id = ?',
-      args: [testId]
-    });
-
-    await db.execute({
-      sql: 'DELETE FROM mcq_tests WHERE id = ?',
-      args: [testId]
-    });
+    // Explicit child deletes: FK cascades are not guaranteed on remote Turso connections
+    await db.batch([
+      { sql: 'DELETE FROM mcq_attempts WHERE test_id = ?', args: [testId] },
+      { sql: 'DELETE FROM mcq_questions WHERE test_id = ?', args: [testId] },
+      { sql: 'DELETE FROM mcq_tests WHERE id = ?', args: [testId] }
+    ], 'write');
 
     return res.json({
       success: true,
@@ -1380,7 +1364,7 @@ app.get('/api/public/mcq/:code', async (req, res) => {
     }
 
     const testRes = await db.execute({
-      sql: `SELECT t.id, t.title, t.teacher_id, t.audio_path, t.deadline, t.status, t.code, t.max_plays, u.name as teacher_name
+      sql: `SELECT t.id, t.title, t.teacher_id, t.audio_path, t.deadline, t.status, t.code, t.max_plays, u.full_name as teacher_name
             FROM mcq_tests t
             LEFT JOIN users u ON t.teacher_id = u.id
             WHERE t.code = ? AND t.status = 'published'`,
@@ -1508,7 +1492,7 @@ app.get('/api/public/mcq/:code/status', async (req, res) => {
     }
 
     const attemptRes = await db.execute({
-      sql: 'SELECT id FROM mcq_attempts WHERE test_id = ? AND device_id = ? LIMIT 1',
+      sql: 'SELECT id FROM mcq_attempts WHERE test_id = ? AND device_lock = ? LIMIT 1',
       args: [test.id, deviceId]
     });
 
@@ -1534,7 +1518,7 @@ app.post(
       }
 
       const testRes = await db.execute({
-        sql: `SELECT t.id, t.title, t.teacher_id, t.deadline, t.status, t.code, u.name as teacher_name
+        sql: `SELECT t.id, t.org_id, t.title, t.teacher_id, t.deadline, t.status, t.code, u.full_name as teacher_name
               FROM mcq_tests t
               LEFT JOIN users u ON t.teacher_id = u.id
               WHERE t.code = ? AND t.status = 'published'`,
@@ -1554,7 +1538,7 @@ app.post(
       const cleanDeviceId = (deviceId || '').toString().trim();
       if (cleanDeviceId && !isInvalidOrCollidedDeviceId(cleanDeviceId)) {
         const existingDevice = await db.execute({
-          sql: 'SELECT id FROM mcq_attempts WHERE test_id = ? AND device_id = ? LIMIT 1',
+          sql: 'SELECT id FROM mcq_attempts WHERE test_id = ? AND device_lock = ? LIMIT 1',
           args: [test.id, cleanDeviceId]
         });
         if (existingDevice.rows.length > 0) {
@@ -1618,27 +1602,48 @@ app.post(
       });
       const possibleDuplicate = dupCheck.rows.length > 0 ? 1 : 0;
 
-      // Insert attempt into database
-      await db.execute({
-        sql: `INSERT INTO mcq_attempts (test_id, student_name, device_id, ip_address, answers, score, possible_duplicate, submitted_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
-        args: [
-          test.id,
-          studentName.trim(),
-          cleanDeviceId || null,
-          clientIp,
-          JSON.stringify(cleanAnswers),
-          scoreString,
-          possibleDuplicate
-        ]
-      });
+      const optionalUser = await resolveOptionalUser(req);
+      let studentId = null;
+      if (optionalUser && optionalUser.role === 'student') {
+        const member = await db.execute({
+          sql: "SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ? AND role = 'student' AND status = 'active'",
+          args: [test.org_id, optionalUser.id]
+        });
+        if (member.rows.length) studentId = optionalUser.id;
+      }
+
+      // The unique (test_id, device_lock) index closes the race between the device check above and this insert
+      try {
+        await db.execute({
+          sql: `INSERT INTO mcq_attempts (org_id, test_id, student_id, student_name, device_id, device_lock, ip_address, answers, score, possible_duplicate, submitted_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+          args: [
+            test.org_id,
+            test.id,
+            studentId,
+            studentName.trim(),
+            cleanDeviceId || null,
+            cleanDeviceId && !isInvalidOrCollidedDeviceId(cleanDeviceId) ? cleanDeviceId : null,
+            clientIp,
+            JSON.stringify(cleanAnswers),
+            scoreString,
+            possibleDuplicate
+          ]
+        });
+      } catch (insertErr) {
+        if (/UNIQUE constraint failed/i.test(String(insertErr.message))) {
+          return res.status(409).json({ error: 'An assessment attempt from this device has already been recorded.' });
+        }
+        throw insertErr;
+      }
 
       // Insert audit log into central submission_logs
       try {
         await db.execute({
-          sql: `INSERT INTO submission_logs (student_name, assignment_code, assignment_title, teacher_name, submitted_at)
-                VALUES (?, ?, ?, ?, datetime('now'))`,
+          sql: `INSERT INTO submission_logs (org_id, student_name, assignment_code, assignment_title, teacher_name, submitted_at)
+                VALUES (?, ?, ?, ?, ?, datetime('now'))`,
           args: [
+            test.org_id,
             studentName.trim(),
             test.code,
             test.title,

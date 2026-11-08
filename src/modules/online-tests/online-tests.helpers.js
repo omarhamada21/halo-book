@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import { __dirname } from '../../paths.js';
 import { db } from '../../db/client.js';
+import { canManage } from '../../middleware/tenant.js';
 import { ai } from '../../integrations/gemini.js';
 
 function validateOnlineTestStructure(data) {
@@ -321,17 +322,17 @@ async function generateUniqueOnlineTestCode() {
   return crypto.randomBytes(4).toString('hex').slice(0, 6).toLowerCase();
 }
 
-// Helper: Strict Multi-Tenancy & Authorization Validator (Only the creator can access/modify their test)
-async function getAuthoritativeTestOrCheckAuth(testId, user) {
+// Tests in other orgs read as not found; inside the org only the creator (or an org admin) may access them
+async function getAuthoritativeTestOrCheckAuth(testId, req) {
   const testRes = await db.execute({
-    sql: 'SELECT id, teacher_id, title, deadline, status, code, audio_path, extra_instructions, created_at FROM online_tests WHERE id = ?',
-    args: [testId]
+    sql: 'SELECT id, org_id, teacher_id, title, deadline, status, code, audio_path, extra_instructions, created_at FROM online_tests WHERE id = ? AND org_id = ?',
+    args: [testId, req.ctx.orgId]
   });
   const test = testRes.rows[0];
   if (!test) {
     return { test: null, status: 404, error: 'Online test not found.' };
   }
-  if (!user || Number(test.teacher_id) !== Number(user.id)) {
+  if (!canManage(req, test.teacher_id)) {
     return { test: null, status: 403, error: 'Forbidden: You do not have permission to access or modify this test.' };
   }
   return { test, status: 200, error: null };

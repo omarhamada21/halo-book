@@ -268,7 +268,7 @@ markBtn.addEventListener('click', async () => {
     progressFill.style.width = '60%';
     progressLabel.textContent = 'Gemini is evaluating multi-page submissions against rubric...';
 
-    const response = await fetch('/api/mark-batch', { method: 'POST', body: formData });
+    const response = await apiFetch('/api/mark-batch', { method: 'POST', body: formData });
     const data = await response.json();
 
     if (data.success) {

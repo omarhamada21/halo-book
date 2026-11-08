@@ -5,6 +5,25 @@ import { db } from '../../db/client.js';
 import { googleOAuthClient } from '../../integrations/googleOAuth.js';
 import { authenticateToken } from '../../middleware/auth.js';
 import { rateLimit } from '../../middleware/rateLimit.js';
+import { createTeacherAccount, listUserOrgs } from './accounts.js';
+
+function issueSession(res, user) {
+  const token = jwt.sign(
+    { id: Number(user.id), name: user.name, email: user.email, status: user.status, role: user.role },
+    JWT_SECRET,
+    { expiresIn: '7d' }
+  );
+  res.cookie('halo_token', token, { httpOnly: true, secure: isProduction, sameSite: 'lax', path: '/', maxAge: 7 * 24 * 60 * 60 * 1000 });
+}
+
+function publicUser(user) {
+  return { name: user.name, email: user.email, username: user.username, status: user.status, role: user.role };
+}
+
+function initialRoleFor(email) {
+  const role = isRootUser(email) ? 'root' : isAdminEmail(email) ? 'admin' : 'teacher';
+  return { role, status: ['root', 'admin'].includes(role) ? 'approved' : 'pending' };
+}
 
 export function registerAuthRoutes(app) {
 
@@ -24,62 +43,56 @@ app.post('/api/auth/register', rateLimit({ windowMs: 15 * 60 * 1000, max: 10 }),
     const checkUser = await db.execute({ sql: 'SELECT id FROM users WHERE email = ?', args: [cleanEmail] });
     if (checkUser.rows.length > 0) return res.status(400).json({ error: 'An account with this email already exists.' });
 
-    const initialRole = isRootUser(cleanEmail) ? 'root' : isAdminEmail(cleanEmail) ? 'admin' : 'teacher';
-    const initialStatus = ['root', 'admin'].includes(initialRole) ? 'approved' : 'pending';
-
-    const hashedPassword = await bcrypt.hash(password, 10);
-    const insert = await db.execute({
-      sql: 'INSERT INTO users (name, email, password, status, role) VALUES (?, ?, ?, ?, ?)',
-      args: [name.trim(), cleanEmail, hashedPassword, initialStatus, initialRole]
+    const { role, status } = initialRoleFor(cleanEmail);
+    const created = await createTeacherAccount({
+      fullName: name.trim(),
+      email: cleanEmail,
+      passwordHash: await bcrypt.hash(password, 10),
+      role,
+      status
     });
 
-    const token = jwt.sign(
-      { id: Number(insert.lastInsertRowid), name: name.trim(), email: cleanEmail, status: initialStatus, role: initialRole },
-      JWT_SECRET,
-      { expiresIn: '7d' }
-    );
-
-    res.cookie('halo_token', token, { httpOnly: true, secure: isProduction, sameSite: 'lax', path: '/', maxAge: 7 * 24 * 60 * 60 * 1000 });
-    return res.json({ success: true, user: { name: name.trim(), email: cleanEmail, status: initialStatus, role: initialRole } });
+    const user = { id: created.id, name: name.trim(), email: cleanEmail, username: created.username, status, role };
+    issueSession(res, user);
+    return res.json({ success: true, user: publicUser(user) });
   } catch (error) {
     return res.status(500).json({ error: error.message || 'Server error during registration.' });
   }
 });
 
+// Accepts an email (teachers) or a username (students, who may have no email)
 app.post('/api/auth/login', rateLimit({ windowMs: 15 * 60 * 1000, max: 15 }), async (req, res) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password) return res.status(400).json({ error: 'Please provide email and password.' });
+    const identifier = String(req.body.email || req.body.username || '').toLowerCase().trim();
+    const { password } = req.body;
+    if (!identifier || !password) return res.status(400).json({ error: 'Please provide your email or username and password.' });
 
-    const cleanEmail = email.toLowerCase().trim();
-    const result = await db.execute({ sql: 'SELECT * FROM users WHERE email = ?', args: [cleanEmail] });
-    const user = result.rows[0];
+    const result = await db.execute({
+      sql: 'SELECT * FROM users WHERE (email = ? OR username = ?) AND deleted_at IS NULL LIMIT 1',
+      args: [identifier, identifier]
+    });
+    const row = result.rows[0];
 
-    if (!user || !user.password) return res.status(400).json({ error: 'Invalid credentials.' });
-    const validPassword = await bcrypt.compare(password, String(user.password));
+    if (!row || !row.password_hash) return res.status(400).json({ error: 'Invalid credentials.' });
+    const validPassword = await bcrypt.compare(password, String(row.password_hash));
     if (!validPassword) return res.status(400).json({ error: 'Invalid credentials.' });
 
-    let userRole = user.role;
-    let userStatus = user.status;
+    const user = {
+      id: Number(row.id), name: row.full_name, email: row.email, username: row.username, status: row.status, role: row.role
+    };
 
-    if (isRootUser(cleanEmail) && user.role !== 'root') {
-      await db.execute({ sql: "UPDATE users SET role = 'root', status = 'approved' WHERE id = ?", args: [Number(user.id)] });
-      userRole = 'root';
-      userStatus = 'approved';
-    } else if (isAdminEmail(cleanEmail) && user.role === 'teacher') {
-      await db.execute({ sql: "UPDATE users SET role = 'admin', status = 'approved' WHERE id = ?", args: [Number(user.id)] });
-      userRole = 'admin';
-      userStatus = 'approved';
+    if (isRootUser(user.email) && user.role !== 'root') {
+      await db.execute({ sql: "UPDATE users SET role = 'root', status = 'approved' WHERE id = ?", args: [user.id] });
+      user.role = 'root';
+      user.status = 'approved';
+    } else if (isAdminEmail(user.email) && user.role === 'teacher') {
+      await db.execute({ sql: "UPDATE users SET role = 'admin', status = 'approved' WHERE id = ?", args: [user.id] });
+      user.role = 'admin';
+      user.status = 'approved';
     }
 
-    const token = jwt.sign(
-      { id: Number(user.id), name: user.name, email: user.email, status: userStatus, role: userRole },
-      JWT_SECRET,
-      { expiresIn: '7d' }
-    );
-
-    res.cookie('halo_token', token, { httpOnly: true, secure: isProduction, sameSite: 'lax', path: '/', maxAge: 7 * 24 * 60 * 60 * 1000 });
-    return res.json({ success: true, user: { name: user.name, email: user.email, status: userStatus, role: userRole } });
+    issueSession(res, user);
+    return res.json({ success: true, user: publicUser(user) });
   } catch (error) {
     return res.status(500).json({ error: error.message || 'Server error during login.' });
   }
@@ -97,34 +110,38 @@ app.post('/api/auth/google', rateLimit({ windowMs: 15 * 60 * 1000, max: 20 }), a
     });
 
     const payload = ticket.getPayload();
-    if (!payload || !payload.email) {
+    if (!payload || !payload.email || !payload.sub) {
       return res.status(401).json({ error: 'Invalid Google credential.' });
     }
 
     const email = payload.email.toLowerCase().trim();
     const name = payload.name || email.split('@')[0];
 
-    const existingResult = await db.execute({ sql: 'SELECT * FROM users WHERE email = ?', args: [email] });
-    let user = existingResult.rows[0];
+    // Match the stable Google account id first; fall back to email for accounts created before google_id was stored
+    const existing = await db.execute({
+      sql: `SELECT * FROM users WHERE deleted_at IS NULL AND (google_id = ? OR email = ?)
+            ORDER BY (google_id = ?) DESC LIMIT 1`,
+      args: [payload.sub, email, payload.sub]
+    });
+    let user;
+    const row = existing.rows[0];
 
-    if (!user) {
-      const initialRole = isRootUser(email) ? 'root' : isAdminEmail(email) ? 'admin' : 'teacher';
-      const initialStatus = ['root', 'admin'].includes(initialRole) ? 'approved' : 'pending';
-      const insert = await db.execute({
-        sql: 'INSERT INTO users (name, email, password, google_id, status, role) VALUES (?, ?, ?, ?, ?, ?)',
-        args: [name, email, 'GOOGLE_AUTH_ACCOUNT', payload.sub || '', initialStatus, initialRole]
-      });
-      user = { id: Number(insert.lastInsertRowid), name, email, status: initialStatus, role: initialRole };
+    if (row) {
+      if (row.google_id && row.google_id !== payload.sub) {
+        return res.status(401).json({ error: 'This email is linked to a different Google account.' });
+      }
+      if (!row.google_id) {
+        await db.execute({ sql: 'UPDATE users SET google_id = ? WHERE id = ?', args: [payload.sub, row.id] });
+      }
+      user = { id: Number(row.id), name: row.full_name, email: row.email, username: row.username, status: row.status, role: row.role };
+    } else {
+      const { role, status } = initialRoleFor(email);
+      const created = await createTeacherAccount({ fullName: name, email, googleId: payload.sub, role, status });
+      user = { id: created.id, name, email, username: created.username, status, role };
     }
 
-    const token = jwt.sign(
-      { id: Number(user.id), name: user.name, email: user.email, status: user.status, role: user.role },
-      JWT_SECRET,
-      { expiresIn: '7d' }
-    );
-
-    res.cookie('halo_token', token, { httpOnly: true, secure: isProduction, sameSite: 'lax', path: '/', maxAge: 7 * 24 * 60 * 60 * 1000 });
-    return res.json({ success: true, user: { name: user.name, email: user.email, status: user.status, role: user.role } });
+    issueSession(res, user);
+    return res.json({ success: true, user: publicUser(user) });
   } catch (error) {
     console.error('Google Verification Error:', error.message);
     return res.status(401).json({ error: 'Google authentication signature verification failed.' });
@@ -134,7 +151,14 @@ app.post('/api/auth/google', rateLimit({ windowMs: 15 * 60 * 1000, max: 20 }), a
 
 export function registerAuthSessionRoutes(app) {
 
-app.get('/api/auth/me', authenticateToken, (req, res) => res.json({ success: true, user: req.user }));
+app.get('/api/auth/me', authenticateToken, async (req, res) => {
+  try {
+    const orgs = await listUserOrgs(req.user.id);
+    res.json({ success: true, user: req.user, orgs });
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Failed to load session.' });
+  }
+});
 app.post('/api/auth/logout', (req, res) => {
   res.clearCookie('halo_token');
   res.json({ success: true });

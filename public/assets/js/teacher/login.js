@@ -62,6 +62,15 @@ passwordInput.addEventListener('input', (e) => {
   if (mode === 'register') evaluatePassword(e.target.value);
 });
 
+// Teachers register with an email; students sign in with the username their teacher gave them
+function setIdentifierField(type, label, placeholder, autocomplete) {
+  const input = document.getElementById('email');
+  input.type = type;
+  input.placeholder = placeholder;
+  input.setAttribute('autocomplete', autocomplete);
+  document.querySelector('label[for="email"]').textContent = label;
+}
+
 function switchMode(newMode) {
   mode = newMode;
   authMsg.className = 'msg';
@@ -81,6 +90,7 @@ function switchMode(newMode) {
     authTitle.textContent = 'Create Teacher Account';
     submitBtn.textContent = 'Create Account';
     passwordInput.setAttribute('autocomplete', 'new-password');
+    setIdentifierField('email', 'Email Address', 'teacher@school.com', 'email');
     evaluatePassword(passwordInput.value);
   } else if (mode === 'login') {
     document.getElementById('tab-login').classList.add('active');
@@ -92,6 +102,7 @@ function switchMode(newMode) {
     authTitle.textContent = 'Sign In to Dashboard';
     submitBtn.textContent = 'Sign In';
     passwordInput.setAttribute('autocomplete', 'current-password');
+    setIdentifierField('text', 'Email or Username', 'teacher@school.com or username', 'username');
   } else if (mode === 'forgot') {
     authTitle.textContent = 'Password Recovery';
   }

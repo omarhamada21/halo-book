@@ -1,110 +1,139 @@
 import crypto from 'crypto';
 import { db } from '../../db/client.js';
-import { deleteStorageFiles } from '../../integrations/storage.js';
+import { deleteAssignmentsCascade, deleteSubmissionsCascade } from '../../db/cascade.js';
 import { isInvalidOrCollidedDeviceId } from '../../lib/deviceId.js';
 import { isImage, isPdf } from '../../lib/fileTypes.js';
+import { parseAwardedScore } from '../../lib/score.js';
 import { extractText } from '../../lib/text.js';
 import { authenticateToken, requireApprovedUser } from '../../middleware/auth.js';
+import { canManage, ownerScope, staffOnly } from '../../middleware/tenant.js';
 import { upload } from '../../middleware/uploads.js';
+
+const staff = [authenticateToken, requireApprovedUser, ...staffOnly];
+
+// Splits uploaded rubric files into extractable text and inline parts Gemini reads directly
+async function buildSchemeFromFiles(schemeFiles, initialText) {
+  let schemeText = initialText || '';
+  const inlineParts = [];
+
+  for (const sFile of schemeFiles) {
+    if (isPdf(sFile)) {
+      const pdfTxt = await extractText(sFile);
+      if (pdfTxt && pdfTxt.trim()) {
+        schemeText += `\n[Rubric Content]:\n${pdfTxt}\n`;
+      } else {
+        inlineParts.push({ inlineData: { mimeType: 'application/pdf', data: sFile.buffer.toString('base64') } });
+      }
+    } else if (isImage(sFile)) {
+      let mimeType = sFile.mimetype || 'image/png';
+      if (!mimeType.startsWith('image/')) mimeType = 'image/png';
+      inlineParts.push({ inlineData: { mimeType, data: sFile.buffer.toString('base64') } });
+    } else {
+      const txt = await extractText(sFile);
+      if (txt.trim()) schemeText += `\n[Rubric File: ${sFile.originalname}]\n${txt}\n`;
+    }
+  }
+  return { schemeText, inlineParts };
+}
+
+async function createTask(req, { title, bundleCode, groupTitle, dueAt, createdBy, classId = null, schemeFiles, schemeText }) {
+  const scheme = await buildSchemeFromFiles(schemeFiles, schemeText);
+  const markSchemeId = await req.db.insert('mark_schemes', {
+    created_by: createdBy,
+    title,
+    scheme_text: scheme.schemeText,
+    scheme_files_json: JSON.stringify(scheme.inlineParts)
+  });
+  const code = crypto.randomBytes(4).toString('hex');
+  await req.db.insert('assignments', {
+    class_id: classId,
+    mark_scheme_id: markSchemeId,
+    created_by: createdBy,
+    code,
+    bundle_code: bundleCode,
+    group_title: groupTitle,
+    title,
+    due_at: dueAt
+  });
+  return code;
+}
+
+async function findAssignmentByCode(req, code, columns = 'id, created_by') {
+  const scope = ownerScope(req, 'created_by');
+  const res = await db.execute({
+    sql: `SELECT ${columns} FROM assignments WHERE code = ? AND org_id = ?${scope.sql}`,
+    args: [code, req.ctx.orgId, ...scope.args]
+  });
+  return res.rows[0] || null;
+}
+
+function parseSubmissionId(raw) {
+  const numId = parseInt(raw, 10);
+  return isNaN(numId) || numId <= 0 ? null : numId;
+}
 
 export function registerAssignmentRoutes(app) {
 
 // ----------------- ASSIGNMENTS & EVALUATIONS -----------------
-app.post(
-  '/api/assignments/create-bundle',
-  authenticateToken,
-  requireApprovedUser,
-  upload.any(),
-  async (req, res) => {
+app.post('/api/assignments/create-bundle', ...staff, upload.any(), async (req, res) => {
+  try {
+    const { deadline, groupTitle } = req.body;
+    let tasks = [];
     try {
-      const { deadline, groupTitle } = req.body;
-      let tasks = [];
-      try {
-        tasks = JSON.parse(req.body.tasks || '[]');
-      } catch (e) {
-        return res.status(400).json({ error: 'Invalid tasks configuration.' });
+      tasks = JSON.parse(req.body.tasks || '[]');
+    } catch (e) {
+      return res.status(400).json({ error: 'Invalid tasks configuration.' });
+    }
+
+    if (!tasks.length) {
+      return res.status(400).json({ error: 'Please configure at least one assignment task.' });
+    }
+
+    // Optional: link the bundle to a class so enrolled students see it on their page
+    let classId = null;
+    if (req.body.classId) {
+      const cls = await req.db.getById('classes', Number(req.body.classId));
+      if (!cls || !canManage(req, cls.teacher_id)) {
+        return res.status(404).json({ error: 'Class not found.' });
       }
+      classId = Number(cls.id);
+    }
 
-      if (!tasks.length) {
-        return res.status(400).json({ error: 'Please configure at least one assignment task.' });
-      }
+    const bundleCode = crypto.randomBytes(4).toString('hex');
+    const dueAt = deadline && deadline.trim() ? deadline.trim() : null;
+    const finalGroupTitle = (groupTitle && groupTitle.trim()) ? groupTitle.trim() : (tasks[0].title + ' Bundle');
+    const createdTasks = [];
 
-      const bundleCode = crypto.randomBytes(4).toString('hex');
-      const deadlineVal = deadline && deadline.trim() ? deadline.trim() : null;
-      const finalGroupTitle = (groupTitle && groupTitle.trim()) ? groupTitle.trim() : (tasks[0].title + ' Bundle');
-      const createdTasks = [];
-
-      for (let i = 0; i < tasks.length; i++) {
-        const task = tasks[i];
-        const taskCode = crypto.randomBytes(4).toString('hex');
-        const schemeFiles = (req.files || []).filter(f => f.fieldname === `scheme_${i}`);
-
-        const resolvedTitle = (task.title && task.title.trim()) ? task.title.trim() : `Task ${i + 1}`;
-        let extractedSchemeText = task.schemeText || '';
-        const cachedSchemePayload = [];
-
-        for (const sFile of schemeFiles) {
-          if (isPdf(sFile)) {
-            const pdfTxt = await extractText(sFile);
-            if (pdfTxt && pdfTxt.trim()) {
-              extractedSchemeText += `\n[Rubric Content]:\n${pdfTxt}\n`;
-            } else {
-              cachedSchemePayload.push({
-                inlineData: {
-                  mimeType: 'application/pdf',
-                  data: sFile.buffer.toString('base64')
-                }
-              });
-            }
-          } else if (isImage(sFile)) {
-            let mimeType = sFile.mimetype || 'image/png';
-            if (!mimeType.startsWith('image/')) mimeType = 'image/png';
-            cachedSchemePayload.push({
-              inlineData: {
-                mimeType,
-                data: sFile.buffer.toString('base64')
-              }
-            });
-          } else {
-            const txt = await extractText(sFile);
-            if (txt.trim()) extractedSchemeText += `\n[Rubric File: ${sFile.originalname}]\n${txt}\n`;
-          }
-        }
-
-        await db.execute({
-          sql: `INSERT INTO assignments 
-                (code, bundle_code, group_title, teacher_id, title, deadline, scheme_text, scheme_files_json) 
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          args: [
-            taskCode,
-            bundleCode,
-            finalGroupTitle,
-            req.user.id,
-            resolvedTitle,
-            deadlineVal,
-            extractedSchemeText,
-            JSON.stringify(cachedSchemePayload)
-          ]
-        });
-
-        createdTasks.push({ code: taskCode, title: resolvedTitle });
-      }
-
-      return res.json({
-        success: true,
+    for (let i = 0; i < tasks.length; i++) {
+      const task = tasks[i];
+      const title = (task.title && task.title.trim()) ? task.title.trim() : `Task ${i + 1}`;
+      const code = await createTask(req, {
+        title,
         bundleCode,
         groupTitle: finalGroupTitle,
-        tasks: createdTasks,
-        link: `${req.protocol}://${req.get('host')}/submit.html?bundle=${bundleCode}`
+        dueAt,
+        createdBy: req.ctx.userId,
+        classId,
+        schemeFiles: (req.files || []).filter(f => f.fieldname === `scheme_${i}`),
+        schemeText: task.schemeText
       });
-    } catch (err) {
-      console.error('Bundle creation error:', err);
-      return res.status(500).json({ error: err.message || 'Failed to create assignment bundle.' });
+      createdTasks.push({ code, title });
     }
-  }
-);
 
-app.post('/api/assignments/bundle/:bundleCode/tasks', authenticateToken, requireApprovedUser, upload.any(), async (req, res) => {
+    return res.json({
+      success: true,
+      bundleCode,
+      groupTitle: finalGroupTitle,
+      tasks: createdTasks,
+      link: `${req.protocol}://${req.get('host')}/submit.html?bundle=${bundleCode}`
+    });
+  } catch (err) {
+    console.error('Bundle creation error:', err);
+    return res.status(500).json({ error: err.message || 'Failed to create assignment bundle.' });
+  }
+});
+
+app.post('/api/assignments/bundle/:bundleCode/tasks', ...staff, upload.any(), async (req, res) => {
   try {
     const { bundleCode } = req.params;
     const { title, schemeText } = req.body;
@@ -114,133 +143,70 @@ app.post('/api/assignments/bundle/:bundleCode/tasks', authenticateToken, require
     }
 
     const check = await db.execute({
-      sql: 'SELECT teacher_id, group_title, deadline FROM assignments WHERE bundle_code = ? LIMIT 1',
-      args: [bundleCode]
+      sql: 'SELECT created_by, group_title, due_at, class_id FROM assignments WHERE bundle_code = ? AND org_id = ? LIMIT 1',
+      args: [bundleCode, req.ctx.orgId]
     });
-
-    if (!check.rows || check.rows.length === 0) {
+    const parent = check.rows[0];
+    if (!parent) {
       return res.status(404).json({ success: false, error: 'Bundle package not found.' });
     }
-
-    const parent = check.rows[0];
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-    if (!isElevated && parent.teacher_id !== req.user.id) {
+    if (!canManage(req, parent.created_by)) {
       return res.status(403).json({ success: false, error: 'Unauthorized.' });
     }
 
-    const newTaskCode = crypto.randomBytes(4).toString('hex');
-    const schemeFiles = (req.files || []).filter(f => f.fieldname === 'scheme');
-    let extractedSchemeText = schemeText || '';
-    const cachedSchemePayload = [];
-
-    for (const sFile of schemeFiles) {
-      if (isPdf(sFile)) {
-        const pdfTxt = await extractText(sFile);
-        if (pdfTxt && pdfTxt.trim()) {
-          extractedSchemeText += `\n[Rubric Content]:\n${pdfTxt}\n`;
-        } else {
-          cachedSchemePayload.push({
-            inlineData: {
-              mimeType: 'application/pdf',
-              data: sFile.buffer.toString('base64')
-            }
-          });
-        }
-      } else if (isImage(sFile)) {
-        let mimeType = sFile.mimetype || 'image/png';
-        if (!mimeType.startsWith('image/')) mimeType = 'image/png';
-        cachedSchemePayload.push({
-          inlineData: {
-            mimeType,
-            data: sFile.buffer.toString('base64')
-          }
-        });
-      } else {
-        const txt = await extractText(sFile);
-        if (txt.trim()) {
-          extractedSchemeText += `\n[Rubric File: ${sFile.originalname}]\n${txt}\n`;
-        }
-      }
-    }
-
-    await db.execute({
-      sql: `INSERT INTO assignments (code, bundle_code, group_title, teacher_id, title, deadline, scheme_text, scheme_files_json) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      args: [
-        newTaskCode,
-        bundleCode,
-        parent.group_title,
-        parent.teacher_id,
-        title.trim(),
-        parent.deadline,
-        extractedSchemeText,
-        JSON.stringify(cachedSchemePayload)
-      ]
+    const code = await createTask(req, {
+      title: title.trim(),
+      bundleCode,
+      groupTitle: parent.group_title,
+      dueAt: parent.due_at,
+      createdBy: Number(parent.created_by),
+      classId: parent.class_id === null ? null : Number(parent.class_id),
+      schemeFiles: (req.files || []).filter(f => f.fieldname === 'scheme'),
+      schemeText
     });
 
-    res.json({ success: true, message: 'Task added successfully with rubric criteria.', code: newTaskCode });
+    res.json({ success: true, message: 'Task added successfully with rubric criteria.', code });
   } catch (err) {
     console.error('Add Task Error:', err);
     res.status(500).json({ success: false, error: 'Failed to add task.' });
   }
 });
 
-app.patch('/api/assignments/tasks/:code/rename', authenticateToken, requireApprovedUser, async (req, res) => {
+app.patch('/api/assignments/tasks/:code/rename', ...staff, async (req, res) => {
   try {
-    const { code } = req.params;
     const { title } = req.body;
-
     if (!title || !title.trim()) {
       return res.status(400).json({ success: false, error: 'Task title cannot be empty.' });
     }
 
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-    const check = await db.execute({
-      sql: 'SELECT id FROM assignments WHERE code = ?' + (isElevated ? '' : ' AND teacher_id = ?'),
-      args: isElevated ? [code] : [code, req.user.id]
-    });
-
-    if (!check.rows || check.rows.length === 0) {
+    const task = await findAssignmentByCode(req, req.params.code);
+    if (!task) {
       return res.status(404).json({ success: false, error: 'Task not found or unauthorized.' });
     }
 
-    await db.execute({
-      sql: 'UPDATE assignments SET title = ? WHERE code = ?',
-      args: [title.trim(), code]
-    });
-
+    await req.db.update('assignments', task.id, { title: title.trim() });
     res.json({ success: true, message: 'Task renamed successfully.', title: title.trim() });
   } catch (err) {
     res.status(500).json({ success: false, error: 'Failed to rename task.' });
   }
 });
 
-app.delete('/api/assignments/tasks/:code', authenticateToken, requireApprovedUser, async (req, res) => {
+app.delete('/api/assignments/tasks/:code', ...staff, async (req, res) => {
   try {
-    const { code } = req.params;
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-
-    const check = await db.execute({
-      sql: 'SELECT id, teacher_id, bundle_code FROM assignments WHERE code = ?' + (isElevated ? '' : ' AND teacher_id = ?'),
-      args: isElevated ? [code] : [code, req.user.id]
-    });
-
-    const task = check.rows[0];
+    const task = await findAssignmentByCode(req, req.params.code, 'id, bundle_code');
     if (!task) return res.status(404).json({ success: false, error: 'Task not found or unauthorized.' });
 
     if (task.bundle_code) {
       const countCheck = await db.execute({
-        sql: 'SELECT COUNT(*) as cnt FROM assignments WHERE bundle_code = ?',
-        args: [task.bundle_code]
+        sql: 'SELECT COUNT(*) as cnt FROM assignments WHERE bundle_code = ? AND org_id = ?',
+        args: [task.bundle_code, req.ctx.orgId]
       });
       if (countCheck.rows[0].cnt <= 1) {
         return res.status(400).json({ success: false, error: 'Cannot delete the only remaining task in a package. Delete the entire form instead.' });
       }
     }
 
-    await db.execute({ sql: 'DELETE FROM submissions WHERE assignment_id = ?', args: [task.id] });
-    await db.execute({ sql: 'DELETE FROM assignments WHERE id = ?', args: [task.id] });
-
+    await deleteAssignmentsCascade([Number(task.id)]);
     res.json({ success: true, message: 'Task removed successfully.' });
   } catch (err) {
     res.status(500).json({ success: false, error: 'Failed to delete task.' });
@@ -251,10 +217,10 @@ app.get('/api/public/bundle/:bundleCode', async (req, res) => {
   try {
     const { bundleCode } = req.params;
     const result = await db.execute({
-      sql: `SELECT a.id, a.code, a.bundle_code, a.group_title, a.title, a.deadline, u.name as teacher_name 
-            FROM assignments a 
-            JOIN users u ON a.teacher_id = u.id 
-            WHERE a.bundle_code = ? OR a.code = ? 
+      sql: `SELECT a.id, a.code, a.bundle_code, a.group_title, a.title, a.due_at, u.full_name as teacher_name
+            FROM assignments a
+            JOIN users u ON a.created_by = u.id
+            WHERE a.bundle_code = ? OR a.code = ?
             ORDER BY a.id ASC`,
       args: [bundleCode, bundleCode]
     });
@@ -265,8 +231,8 @@ app.get('/api/public/bundle/:bundleCode', async (req, res) => {
 
     const first = result.rows[0];
     let isPastDeadline = false;
-    if (first.deadline) {
-      const ddl = new Date(first.deadline).getTime();
+    if (first.due_at) {
+      const ddl = new Date(first.due_at).getTime();
       isPastDeadline = !isNaN(ddl) && Date.now() > ddl;
     }
 
@@ -274,7 +240,7 @@ app.get('/api/public/bundle/:bundleCode', async (req, res) => {
       success: true,
       teacherName: first.teacher_name,
       groupTitle: first.group_title || first.title,
-      deadline: first.deadline,
+      deadline: first.due_at,
       isPastDeadline,
       tasks: result.rows.map(r => ({ code: r.code, title: r.title }))
     });
@@ -283,13 +249,14 @@ app.get('/api/public/bundle/:bundleCode', async (req, res) => {
   }
 });
 
-app.get('/api/assignments', authenticateToken, requireApprovedUser, async (req, res) => {
+app.get('/api/assignments', ...staff, async (req, res) => {
   try {
+    const scope = ownerScope(req, 'created_by');
     const result = await db.execute({
-      sql: `SELECT id, code, bundle_code, group_title, title, deadline, created_at,
+      sql: `SELECT id, code, bundle_code, group_title, title, due_at AS deadline, created_at,
             (SELECT COUNT(*) FROM submissions WHERE assignment_id = assignments.id) as submission_count
-            FROM assignments WHERE teacher_id = ? ORDER BY id DESC`,
-      args: [req.user.id]
+            FROM assignments WHERE org_id = ?${scope.sql} ORDER BY id DESC`,
+      args: [req.ctx.orgId, ...scope.args]
     });
     res.json({ success: true, assignments: result.rows });
   } catch (err) {
@@ -297,24 +264,17 @@ app.get('/api/assignments', authenticateToken, requireApprovedUser, async (req, 
   }
 });
 
-app.get('/api/assignments/:code/submissions', authenticateToken, requireApprovedUser, async (req, res) => {
+app.get('/api/assignments/:code/submissions', ...staff, async (req, res) => {
   try {
-    const { code } = req.params;
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-    const assignResult = await db.execute({
-      sql: 'SELECT id, title, deadline, bundle_code FROM assignments WHERE code = ?' + (isElevated ? '' : ' AND teacher_id = ?'),
-      args: isElevated ? [code] : [code, req.user.id]
-    });
-
-    const assignment = assignResult.rows[0];
+    const assignment = await findAssignmentByCode(req, req.params.code, 'id, title, due_at AS deadline, bundle_code');
     if (!assignment) return res.status(404).json({ error: 'Assignment not found.' });
 
     const subsResult = await db.execute({
-      sql: `SELECT id, student_name as name, student_name, teacher_name, device_id, page_count as pageCount, total_score, 
-            category_breakdown, mistakes, weaknesses, similarity_score, similarity_details, ai_score, ai_details, web_score, 
-            possible_duplicate, ip_address, created_at 
-            FROM submissions WHERE assignment_id = ? ORDER BY id ASC`,
-      args: [assignment.id]
+      sql: `SELECT id, student_name as name, student_name, teacher_name, device_id, page_count as pageCount, total_score,
+            category_breakdown, mistakes, weaknesses, similarity_score, similarity_details, ai_score, ai_details, web_score,
+            possible_duplicate, ip_address, created_at, status
+            FROM submission_results WHERE assignment_id = ? AND org_id = ? ORDER BY id ASC`,
+      args: [assignment.id, req.ctx.orgId]
     });
 
     const submissions = subsResult.rows || [];
@@ -322,18 +282,18 @@ app.get('/api/assignments/:code/submissions', authenticateToken, requireApproved
     // If this assignment is part of a multi-task bundle, compute advisory completeness per submission
     if (assignment.bundle_code) {
       const bundleTasksResult = await db.execute({
-        sql: 'SELECT id, code, title FROM assignments WHERE bundle_code = ? ORDER BY id ASC',
-        args: [assignment.bundle_code]
+        sql: 'SELECT id, code, title FROM assignments WHERE bundle_code = ? AND org_id = ? ORDER BY id ASC',
+        args: [assignment.bundle_code, req.ctx.orgId]
       });
       const bundleTasks = bundleTasksResult.rows || [];
 
       if (bundleTasks.length > 1) {
         const bundleSubsResult = await db.execute({
-          sql: `SELECT s.id, s.assignment_id, s.student_name, s.device_id, a.title as task_title
-                FROM submissions s
+          sql: `SELECT s.id, s.assignment_id, s.student_name, s.device_id
+                FROM submission_results s
                 JOIN assignments a ON s.assignment_id = a.id
-                WHERE a.bundle_code = ?`,
-          args: [assignment.bundle_code]
+                WHERE a.bundle_code = ? AND a.org_id = ?`,
+          args: [assignment.bundle_code, req.ctx.orgId]
         });
         const allBundleSubs = bundleSubsResult.rows || [];
 
@@ -381,25 +341,14 @@ app.get('/api/assignments/:code/submissions', authenticateToken, requireApproved
   }
 });
 
-app.post('/api/assignments/:code/update-deadline', authenticateToken, requireApprovedUser, async (req, res) => {
+app.post('/api/assignments/:code/update-deadline', ...staff, async (req, res) => {
   try {
-    const { code } = req.params;
-    const { deadline } = req.body;
-
-    const assignResult = await db.execute({
-      sql: 'SELECT id FROM assignments WHERE code = ? AND teacher_id = ?',
-      args: [code, req.user.id]
-    });
-
-    const assignment = assignResult.rows[0];
+    const assignment = await findAssignmentByCode(req, req.params.code);
     if (!assignment) return res.status(404).json({ error: 'Assignment not found or unauthorized.' });
 
+    const { deadline } = req.body;
     const deadlineVal = deadline && deadline.trim() ? deadline.trim() : null;
-
-    await db.execute({
-      sql: 'UPDATE assignments SET deadline = ? WHERE id = ?',
-      args: [deadlineVal, assignment.id]
-    });
+    await req.db.update('assignments', assignment.id, { due_at: deadlineVal });
 
     res.json({
       success: true,
@@ -412,43 +361,28 @@ app.post('/api/assignments/:code/update-deadline', authenticateToken, requireApp
 });
 
 // DELETE a single student submission strictly by numeric ID
-app.delete('/api/assignments/:code/submissions/:submissionId', authenticateToken, requireApprovedUser, async (req, res) => {
-  const { code, submissionId } = req.params;
-  const numId = parseInt(submissionId, 10);
-
-  if (isNaN(numId) || numId <= 0) {
+app.delete('/api/assignments/:code/submissions/:submissionId', ...staff, async (req, res) => {
+  const numId = parseSubmissionId(req.params.submissionId);
+  if (!numId) {
     return res.status(400).json({ success: false, error: 'Invalid submission ID format. Numeric ID is required.' });
   }
 
   try {
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-
-    const assignResult = await db.execute({
-      sql: 'SELECT id FROM assignments WHERE code = ?' + (isElevated ? '' : ' AND teacher_id = ?'),
-      args: isElevated ? [code] : [code, req.user.id]
-    });
-
-    if (!assignResult.rows || assignResult.rows.length === 0) {
+    const assignment = await findAssignmentByCode(req, req.params.code);
+    if (!assignment) {
       return res.status(404).json({ success: false, error: 'Assignment not found or unauthorized.' });
     }
 
-    const assignmentId = assignResult.rows[0].id;
-
     const subResult = await db.execute({
-      sql: 'SELECT id, student_name FROM submissions WHERE assignment_id = ? AND id = ?',
-      args: [assignmentId, numId]
+      sql: 'SELECT id, student_name FROM submission_results WHERE assignment_id = ? AND id = ?',
+      args: [assignment.id, numId]
     });
-
-    if (!subResult.rows || subResult.rows.length === 0) {
+    if (!subResult.rows.length) {
       return res.status(404).json({ success: false, error: 'Submission record not found for this assignment.' });
     }
 
     const studentName = subResult.rows[0].student_name;
-
-    await db.execute({
-      sql: 'DELETE FROM submissions WHERE id = ?',
-      args: [numId]
-    });
+    await deleteSubmissionsCascade([numId]);
 
     return res.json({
       success: true,
@@ -460,64 +394,63 @@ app.delete('/api/assignments/:code/submissions/:submissionId', authenticateToken
   }
 });
 
-// PATCH update student submission feedback, scores, or student name
-app.patch('/api/assignments/:code/submissions/:submissionId', authenticateToken, requireApprovedUser, async (req, res) => {
-  const { code, submissionId } = req.params;
-  const numId = parseInt(submissionId, 10);
-
-  if (isNaN(numId) || numId <= 0) {
+// Teacher corrections: the AI grading row is kept; changes are stored as a review layered on top.
+app.patch('/api/assignments/:code/submissions/:submissionId', ...staff, async (req, res) => {
+  const numId = parseSubmissionId(req.params.submissionId);
+  if (!numId) {
     return res.status(400).json({ success: false, error: 'Invalid submission ID format. Numeric ID is required.' });
   }
 
   try {
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-
-    const assignResult = await db.execute({
-      sql: 'SELECT id FROM assignments WHERE code = ?' + (isElevated ? '' : ' AND teacher_id = ?'),
-      args: isElevated ? [code] : [code, req.user.id]
-    });
-
-    if (!assignResult.rows || assignResult.rows.length === 0) {
+    const assignment = await findAssignmentByCode(req, req.params.code);
+    if (!assignment) {
       return res.status(404).json({ success: false, error: 'Assignment not found or unauthorized.' });
     }
 
-    const assignmentId = assignResult.rows[0].id;
-
-    const subCheck = await db.execute({
-      sql: 'SELECT id FROM submissions WHERE assignment_id = ? AND id = ?',
-      args: [assignmentId, numId]
-    });
-
-    if (!subCheck.rows || subCheck.rows.length === 0) {
+    const current = (await db.execute({
+      sql: `SELECT id, grading_id, total_score, category_breakdown, mistakes, weaknesses
+            FROM submission_results WHERE assignment_id = ? AND id = ?`,
+      args: [assignment.id, numId]
+    })).rows[0];
+    if (!current) {
       return res.status(404).json({ success: false, error: 'Submission record not found for this assignment.' });
     }
 
-    const updates = [];
-    const args = [];
-
+    const statements = [];
     const nameVal = req.body.student_name !== undefined ? req.body.student_name : req.body.name;
     if (nameVal !== undefined) {
-      updates.push('student_name = ?');
-      args.push(String(nameVal).trim());
+      statements.push({ sql: 'UPDATE submissions SET guest_name = ? WHERE id = ?', args: [String(nameVal).trim(), numId] });
     }
 
+    const changed = {};
     for (const field of ['total_score', 'category_breakdown', 'mistakes', 'weaknesses']) {
-      if (req.body[field] !== undefined) {
-        updates.push(`${field} = ?`);
-        args.push(String(req.body[field]).trim());
-      }
+      if (req.body[field] !== undefined) changed[field] = String(req.body[field]).trim();
     }
 
-    if (updates.length === 0) {
+    if (!statements.length && !Object.keys(changed).length) {
       return res.status(400).json({ success: false, error: 'No valid update fields provided.' });
     }
 
-    args.push(numId);
-    await db.execute({
-      sql: `UPDATE submissions SET ${updates.join(', ')} WHERE id = ?`,
-      args
-    });
+    if (Object.keys(changed).length) {
+      const merged = { ...current, ...changed };
+      let gradingId = current.grading_id;
+      if (!gradingId) {
+        const created = await db.execute({
+          sql: 'INSERT INTO gradings (org_id, submission_id) VALUES (?, ?)',
+          args: [req.ctx.orgId, numId]
+        });
+        gradingId = Number(created.lastInsertRowid);
+      }
+      statements.push({
+        sql: `INSERT INTO reviews (org_id, grading_id, teacher_id, final_score, score_display, breakdown_text, mistakes, weaknesses)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [req.ctx.orgId, gradingId, req.ctx.userId, parseAwardedScore(merged.total_score), merged.total_score,
+          merged.category_breakdown, merged.mistakes, merged.weaknesses]
+      });
+      statements.push({ sql: "UPDATE submissions SET status = 'reviewed' WHERE id = ?", args: [numId] });
+    }
 
+    await db.batch(statements, 'write');
     return res.json({ success: true, message: 'Submission updated successfully.' });
   } catch (err) {
     console.error('Error updating submission by ID:', err);
@@ -525,16 +458,17 @@ app.patch('/api/assignments/:code/submissions/:submissionId', authenticateToken,
   }
 });
 
-
-app.get('/api/assignments/:code/logs', authenticateToken, requireApprovedUser, async (req, res) => {
-  const { code } = req.params;
+app.get('/api/assignments/:code/logs', ...staff, async (req, res) => {
   try {
+    const assignment = await findAssignmentByCode(req, req.params.code);
+    if (!assignment) return res.status(404).json({ success: false, error: 'Assignment not found or unauthorized.' });
+
     const result = await db.execute({
-      sql: `SELECT student_name, assignment_title, teacher_name, submitted_at 
-            FROM submission_logs 
-            WHERE assignment_code = ? 
+      sql: `SELECT student_name, assignment_title, teacher_name, submitted_at
+            FROM submission_logs
+            WHERE assignment_code = ? AND org_id = ?
             ORDER BY submitted_at DESC`,
-      args: [code]
+      args: [req.params.code, req.ctx.orgId]
     });
 
     res.json({ success: true, logs: result.rows || [] });
@@ -543,61 +477,23 @@ app.get('/api/assignments/:code/logs', authenticateToken, requireApprovedUser, a
   }
 });
 
-app.delete('/api/assignments/:code', authenticateToken, requireApprovedUser, async (req, res) => {
+app.delete('/api/assignments/:code', ...staff, async (req, res) => {
   try {
-    const { code } = req.params;
-    const isElevated = ['root', 'admin'].includes(req.user.role);
-
-    const assignResult = await db.execute({
-      sql: 'SELECT id, bundle_code, title FROM assignments WHERE code = ?' + (isElevated ? '' : ' AND teacher_id = ?'),
-      args: isElevated ? [code] : [code, req.user.id]
-    });
-
-    const assignment = assignResult.rows[0];
+    const assignment = await findAssignmentByCode(req, req.params.code, 'id, bundle_code');
     if (!assignment) {
       return res.status(404).json({ success: false, error: 'Assignment not found or unauthorized.' });
     }
 
-    const targetBundleCode = assignment.bundle_code;
-    let assignmentIdsToDelete = [assignment.id];
-
-    if (targetBundleCode) {
+    let ids = [Number(assignment.id)];
+    if (assignment.bundle_code) {
       const bundleMembers = await db.execute({
-        sql: 'SELECT id FROM assignments WHERE bundle_code = ?',
-        args: [targetBundleCode]
+        sql: 'SELECT id FROM assignments WHERE bundle_code = ? AND org_id = ?',
+        args: [assignment.bundle_code, req.ctx.orgId]
       });
-      assignmentIdsToDelete = bundleMembers.rows.map(r => r.id);
+      ids = bundleMembers.rows.map(r => Number(r.id));
     }
 
-    for (const id of assignmentIdsToDelete) {
-      try {
-        const assignRow = await db.execute({
-          sql: 'SELECT scheme_files_json FROM assignments WHERE id = ?',
-          args: [id]
-        });
-        if (assignRow.rows.length > 0 && assignRow.rows[0].scheme_files_json) {
-          let sFiles = [];
-          try { sFiles = JSON.parse(assignRow.rows[0].scheme_files_json); } catch (_) {}
-          const filesToPrune = [];
-          for (const f of (Array.isArray(sFiles) ? sFiles : [])) {
-            if (typeof f === 'string') filesToPrune.push(f);
-            else if (f && typeof f === 'object') {
-              if (f.url) filesToPrune.push(f.url);
-              if (f.object_key) filesToPrune.push(f.object_key);
-              if (f.key) filesToPrune.push(f.key);
-            }
-          }
-          if (filesToPrune.length > 0) {
-            await deleteStorageFiles(filesToPrune);
-          }
-        }
-      } catch (fErr) {
-        console.warn('[Assignment Delete Files Warning]:', fErr.message);
-      }
-      await db.execute({ sql: 'DELETE FROM submissions WHERE assignment_id = ?', args: [id] });
-      await db.execute({ sql: 'DELETE FROM assignments WHERE id = ?', args: [id] });
-    }
-
+    await deleteAssignmentsCascade(ids);
     return res.json({ success: true, message: `Assignment successfully deleted from the database.` });
   } catch (err) {
     return res.status(500).json({ success: false, error: 'Failed to delete assignment.' });
@@ -618,19 +514,14 @@ app.get('/api/public/assignment/:code/status', async (req, res) => {
       return res.json({ success: true, hasSubmitted: false });
     }
 
-    const assignResult = await db.execute({
-      sql: 'SELECT id FROM assignments WHERE code = ?',
-      args: [code]
-    });
-
-    if (!assignResult.rows || assignResult.rows.length === 0) {
+    const assignResult = await db.execute({ sql: 'SELECT id FROM assignments WHERE code = ?', args: [code] });
+    if (!assignResult.rows.length) {
       return res.status(404).json({ error: 'Assignment not found.' });
     }
 
-    const assignmentId = assignResult.rows[0].id;
     const subCheck = await db.execute({
-      sql: 'SELECT id FROM submissions WHERE assignment_id = ? AND device_id = ?',
-      args: [assignmentId, deviceId]
+      sql: 'SELECT id FROM submissions WHERE assignment_id = ? AND device_lock = ?',
+      args: [assignResult.rows[0].id, deviceId]
     });
 
     return res.json({ success: true, hasSubmitted: subCheck.rows.length > 0 });

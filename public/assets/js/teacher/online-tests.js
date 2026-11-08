@@ -19,7 +19,7 @@ async function loadOnlineTestsList() {
   if (emptyState) emptyState.style.display = 'none';
 
   try {
-    const res = await fetch('/api/online-tests');
+    const res = await apiFetch('/api/online-tests');
     if (!res.ok) throw new Error('Failed to fetch tests list.');
     const data = await res.json();
     onlineTestsList = data.tests || [];
@@ -137,7 +137,7 @@ function confirmDeleteOnlineTest(testId, title) {
     return;
   }
 
-  fetch(`/api/online-tests/${testId}`, { method: 'DELETE' })
+  apiFetch(`/api/online-tests/${testId}`, { method: 'DELETE' })
     .then(res => res.json())
     .then(data => {
       if (data.success) {
@@ -294,7 +294,7 @@ async function handleOnlineTestCreateSubmit(event) {
   }, 12000);
 
   try {
-    const response = await fetch('/api/online-tests/generate', {
+    const response = await apiFetch('/api/online-tests/generate', {
       method: 'POST',
       body: formData
     });
@@ -335,7 +335,7 @@ async function openOnlineTestReview(testId) {
   if (loading) loading.style.display = 'block';
 
   try {
-    const res = await fetch(`/api/online-tests/${testId}`);
+    const res = await apiFetch(`/api/online-tests/${testId}`);
     if (!res.ok) throw new Error('Failed to load test details.');
     const data = await res.json();
 
@@ -687,7 +687,7 @@ function scheduleQuestionPatch(testId, questionId, field, value) {
   if (entry.timer) clearTimeout(entry.timer);
   entry.timer = setTimeout(async () => {
     try {
-      const res = await fetch(`/api/online-tests/${entry.testId}/questions/${entry.questionId}`, {
+      const res = await apiFetch(`/api/online-tests/${entry.testId}/questions/${entry.questionId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(entry.patchData)
@@ -715,7 +715,7 @@ function scheduleSectionPatch(testId, sectionId, field, value) {
   if (entry.timer) clearTimeout(entry.timer);
   entry.timer = setTimeout(async () => {
     try {
-      const res = await fetch(`/api/online-tests/${entry.testId}/sections/${entry.sectionId}`, {
+      const res = await apiFetch(`/api/online-tests/${entry.testId}/sections/${entry.sectionId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(entry.patchData)
@@ -998,7 +998,7 @@ async function uploadOptionImageFile(testId, questionId, optIdx, fileInput) {
 
   try {
     showToast('Uploading option image...', 'info');
-    const res = await fetch('/api/online-tests/upload-option-image', {
+    const res = await apiFetch('/api/online-tests/upload-option-image', {
       method: 'POST',
       body: formData
     });
@@ -1067,7 +1067,7 @@ function findQuestionInState(questionId) {
 
 async function addNewQuestionToSection(testId, sectionId) {
   try {
-    const res = await fetch(`/api/online-tests/${testId}/sections/${sectionId}/questions`, {
+    const res = await apiFetch(`/api/online-tests/${testId}/sections/${sectionId}/questions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1082,7 +1082,7 @@ async function addNewQuestionToSection(testId, sectionId) {
     if (!res.ok || !data.success) throw new Error(data.error || 'Failed to add question.');
 
     // Reload test to sync state
-    const freshRes = await fetch(`/api/online-tests/${testId}`);
+    const freshRes = await apiFetch(`/api/online-tests/${testId}`);
     const freshData = await freshRes.json();
     const uniqueSections = [];
     const seenSecIds = new Set();
@@ -1109,7 +1109,7 @@ async function deleteQuestion(testId, questionId) {
   if (!confirm('Are you sure you want to delete this question?')) return;
 
   try {
-    const res = await fetch(`/api/online-tests/${testId}/questions/${questionId}`, {
+    const res = await apiFetch(`/api/online-tests/${testId}/questions/${questionId}`, {
       method: 'DELETE'
     });
     const data = await res.json();
@@ -1144,7 +1144,7 @@ async function publishOnlineTest(testId) {
   if (publishBtn) publishBtn.disabled = true;
 
   try {
-    const res = await fetch(`/api/online-tests/${testId}/publish`, {
+    const res = await apiFetch(`/api/online-tests/${testId}/publish`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' }
     });
@@ -1221,7 +1221,7 @@ async function viewOnlineTestSubmissions(testId) {
   if (tbody) tbody.innerHTML = '';
 
   try {
-    const res = await fetch(`/api/online-tests/${testId}/attempts`);
+    const res = await apiFetch(`/api/online-tests/${testId}/attempts`);
     if (!res.ok) throw new Error('Failed to load student attempts.');
     const data = await res.json();
 
@@ -1328,7 +1328,7 @@ async function openAttemptDetailModal(testId, attemptId) {
   if (!modal) return;
 
   try {
-    const res = await fetch(`/api/online-tests/${testId}/attempts/${attemptId}`);
+    const res = await apiFetch(`/api/online-tests/${testId}/attempts/${attemptId}`);
     if (!res.ok) throw new Error('Failed to fetch attempt details.');
     const data = await res.json();
 
@@ -1768,7 +1768,7 @@ function scheduleAttemptQuestionOverride(testId, attemptId, questionId, pointsVa
   const timer = setTimeout(async () => {
     pendingAttemptOverrides.delete(key);
     try {
-      const res = await fetch(`/api/online-tests/${testId}/attempts/${attemptId}`, {
+      const res = await apiFetch(`/api/online-tests/${testId}/attempts/${attemptId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1810,7 +1810,7 @@ function scheduleAttemptFeedbackOverride(testId, attemptId, questionId, feedback
   const timer = setTimeout(async () => {
     pendingAttemptOverrides.delete(key);
     try {
-      await fetch(`/api/online-tests/${testId}/attempts/${attemptId}`, {
+      await apiFetch(`/api/online-tests/${testId}/attempts/${attemptId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1849,7 +1849,7 @@ async function printOnlineTestReport(testId, attemptId, reportType) {
 
   if (!attempt || Number(attempt.id) !== Number(attemptId)) {
     try {
-      const res = await fetch(`/api/online-tests/${testId}/attempts/${attemptId}`);
+      const res = await apiFetch(`/api/online-tests/${testId}/attempts/${attemptId}`);
       if (!res.ok) throw new Error('Failed to fetch attempt for printing.');
       const data = await res.json();
       attempt = data.attempt;
@@ -2215,7 +2215,7 @@ async function deleteOnlineTestAttempt(testId, attemptId, studentName) {
   }
 
   try {
-    const res = await fetch(`/api/online-tests/${testId}/attempts/${attemptId}`, {
+    const res = await apiFetch(`/api/online-tests/${testId}/attempts/${attemptId}`, {
       method: 'DELETE'
     });
     const data = await res.json();
@@ -2449,7 +2449,7 @@ async function saveOnlineTestDeadline() {
   }
 
   try {
-    const res = await fetch(`/api/online-tests/${testId}`, {
+    const res = await apiFetch(`/api/online-tests/${testId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deadline: newDeadlineIso })
@@ -2483,7 +2483,7 @@ async function closeOnlineTestImmediately(testId) {
 
   try {
     const nowIso = new Date().toISOString();
-    const res = await fetch(`/api/online-tests/${testId}`, {
+    const res = await apiFetch(`/api/online-tests/${testId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deadline: nowIso })

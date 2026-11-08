@@ -152,8 +152,8 @@ GEMINI_API_KEY=your_gemini_api_key
 ROOT_EMAIL=admin@example.com
 ADMIN_EMAIL=teacher_admin@example.com
 
-# Database (Local SQLite or Turso Cloud)
-TURSO_DATABASE_URL=file:mimirmarking.db
+# Database (Local SQLite or Turso Cloud). Required in production; defaults to file:halo-v2.db in development.
+TURSO_DATABASE_URL=file:halo-v2.db
 TURSO_AUTH_TOKEN=
 
 # S3 Storage (Optional Filebase/AWS configuration)
@@ -162,11 +162,27 @@ FILEBASE_SECRET=
 FILEBASE_BUCKET_NAME=
 ```
 
-### 4. Start the Application
+### 4. Create the Database Schema
+```bash
+npm run db:migrate
+```
+Applies any pending files in `src/db/migrations/` and records them in `schema_migrations`. The server never changes the schema itself: it refuses to start on a database whose version doesn't match, or on a legacy (pre-multi-tenant) database.
+
+### 5. Start the Application
 ```bash
 npm start
 ```
-The server will initialize the database schema automatically and listen on `http://localhost:3000`.
+The server listens on `http://localhost:3000`.
+
+### Switching an existing deployment to the multi-tenant database
+The old database is only read, never modified, so rolling back means redeploying the previous version with the old connection string.
+1. Create a new, empty Turso database.
+2. `TURSO_DATABASE_URL=<new url> TURSO_AUTH_TOKEN=<new token> npm run db:migrate`
+3. Rehearse against a copy of production:
+   `FROM_AUTH_TOKEN=<old token> TO_AUTH_TOKEN=<new token> node tools/import-legacy.mjs --from <old url> --to <new url>`
+   Check the per-table counts and warnings it prints. Re-run with `--reset` to wipe the target and import again.
+4. Pause writes to the old app (anything written after the import is not carried over), then run the import for real.
+5. Set `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` to the new database and deploy. Ids are preserved, so existing logins, share links and saved answers keep working.
 
 ---
 
@@ -185,6 +201,10 @@ node tests/frontend/test_mobile_fullscreen_fallback.mjs
 
 # 3. Dedicated option image upload integration test
 node tests/integration/test_option_images.mjs
+
+# 4. Multi-tenant isolation and legacy import (each uses its own throwaway database)
+node tests/integration/test_org_isolation.mjs
+node tests/integration/test_import_legacy.mjs
 ```
 
 ---

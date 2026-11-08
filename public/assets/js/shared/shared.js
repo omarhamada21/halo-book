@@ -10,6 +10,43 @@ var portalSubmissions = [];
 var manualResults = [];
 var livePollTimer = null;
 
+var userOrgs = [];
+var ORG_STORAGE_KEY = 'halo_org_id';
+
+function getSelectedOrgId() {
+  try { return localStorage.getItem(ORG_STORAGE_KEY); } catch (_) { return null; }
+}
+
+// Every dashboard API call acts inside one organization, chosen by the X-Org-Id header
+function apiFetch(url, options = {}) {
+  const headers = new Headers(options.headers || {});
+  const orgId = getSelectedOrgId();
+  if (orgId && String(url).startsWith('/api/')) headers.set('X-Org-Id', orgId);
+  return fetch(url, { ...options, headers });
+}
+
+function initOrgSwitcher(orgs) {
+  userOrgs = (orgs || []).filter(o => o.role === 'admin' || o.role === 'teacher');
+  const stored = getSelectedOrgId();
+  const selected = userOrgs.find(o => String(o.id) === stored) || userOrgs[0];
+  try {
+    if (selected) localStorage.setItem(ORG_STORAGE_KEY, String(selected.id));
+    else localStorage.removeItem(ORG_STORAGE_KEY);
+  } catch (_) { }
+
+  const select = document.getElementById('org-switcher');
+  if (!select || userOrgs.length < 2) return;
+  select.innerHTML = userOrgs
+    .map(o => `<option value="${o.id}">${escapeHtml(o.name)}</option>`)
+    .join('');
+  select.value = String(selected.id);
+  select.style.display = 'inline-block';
+  select.onchange = () => {
+    try { localStorage.setItem(ORG_STORAGE_KEY, select.value); } catch (_) { }
+    window.location.reload();
+  };
+}
+
 function escapeHtml(str) {
   if (!str) return '';
   return String(str)
@@ -118,7 +155,12 @@ fetch('/api/auth/me')
   .then(res => res.json())
   .then(data => {
     if (data.success && data.user) {
+      if (data.user.role === 'student') {
+        window.location.replace('/student.html');
+        return;
+      }
       currentUser = data.user;
+      initOrgSwitcher(data.orgs);
       let displayRole = 'Teacher';
       if (data.user.role === 'root') displayRole = 'Root User';
       else if (data.user.role === 'admin') displayRole = 'Admin';

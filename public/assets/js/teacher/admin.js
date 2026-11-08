@@ -18,7 +18,7 @@ async function loadAdminUsers() {
   const tbody = document.getElementById('admin-users-list');
   tbody.innerHTML = '<tr><td colspan="4">Loading users...</td></tr>';
   try {
-    const res = await fetch('/api/admin/users');
+    const res = await apiFetch('/api/admin/users');
     const data = await res.json();
     if (data.success) {
       tbody.innerHTML = '';
@@ -102,7 +102,7 @@ async function executeAdminPasswordReset() {
   btn.textContent = 'Saving...';
 
   try {
-    const res = await fetch(`/api/admin/users/${activeResetUserId}/reset-password`, {
+    const res = await apiFetch(`/api/admin/users/${activeResetUserId}/reset-password`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ newPassword: newPass })
@@ -133,7 +133,7 @@ async function executeAdminPasswordReset() {
 }
 
 async function setUserStatus(userId, status) {
-  const res = await fetch(`/api/admin/users/${userId}/status`, {
+  const res = await apiFetch(`/api/admin/users/${userId}/status`, {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
     body: JSON.stringify({ status })
@@ -149,7 +149,7 @@ async function setUserStatus(userId, status) {
 
 async function toggleUserRole(userId, newRole) {
   try {
-    const res = await fetch(`/api/admin/users/${userId}/role`, {
+    const res = await apiFetch(`/api/admin/users/${userId}/role`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ role: newRole })
@@ -171,7 +171,7 @@ async function deleteUser(userId, userEmail) {
   if (!confirmed) return;
 
   try {
-    const res = await fetch(`/api/admin/users/${userId}`, { method: 'DELETE' });
+    const res = await apiFetch(`/api/admin/users/${userId}`, { method: 'DELETE' });
     const data = await res.json();
     if (data.success) {
       showToast(`User ${userEmail} has been deleted successfully.`);

@@ -7,6 +7,7 @@ import { authenticateToken } from './middleware/auth.js';
 import { registerAdminRoutes } from './modules/admin/admin.routes.js';
 import { registerAssignmentRoutes } from './modules/assignments/assignments.routes.js';
 import { registerAuthRoutes, registerAuthSessionRoutes } from './modules/auth/auth.routes.js';
+import { registerClassRoutes } from './modules/classes/classes.routes.js';
 import { registerMcqRoutes } from './modules/listening-tests/mcq.routes.js';
 import { registerOnlineTestRoutes } from './modules/online-tests/online-tests.routes.js';
 import { registerSubmissionRoutes } from './modules/submissions/submissions.routes.js';
@@ -34,6 +35,7 @@ registerAuthRoutes(app);
 registerAdminRoutes(app);
 registerAuthSessionRoutes(app);
 registerAssignmentRoutes(app);
+registerClassRoutes(app);
 registerSubmissionRoutes(app);
 registerMcqRoutes(app);
 registerOnlineTestRoutes(app);
@@ -51,6 +53,8 @@ app.get('/mcq-test', (req, res) => res.sendFile(path.join(publicDir, 'mcq-test.h
 app.get('/mcq-test.html', (req, res) => res.sendFile(path.join(publicDir, 'mcq-test.html')));
 app.get('/online-test', (req, res) => res.sendFile(path.join(publicDir, 'online-test.html')));
 app.get('/online-test.html', (req, res) => res.sendFile(path.join(publicDir, 'online-test.html')));
+app.get('/student', (req, res) => res.sendFile(path.join(publicDir, 'student.html')));
+app.get('/student.html', (req, res) => res.sendFile(path.join(publicDir, 'student.html')));
 app.get('/', authenticateToken, (req, res) => res.sendFile(path.join(publicDir, 'index.html')));
 app.get('/index.html', authenticateToken, (req, res) => res.sendFile(path.join(publicDir, 'index.html')));
 

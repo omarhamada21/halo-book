@@ -100,7 +100,7 @@ function renderPortalBadges() {
 
 async function loadTeacherAssignments() {
   try {
-    const res = await fetch('/api/assignments');
+    const res = await apiFetch('/api/assignments');
     const d = await res.json();
     if (d.success && d.assignments) {
       allAssignmentsMap = {};
@@ -213,7 +213,7 @@ function loadSelectedAssignment(selectedCode) {
   document.getElementById('portal-results-card').style.display = 'block';
 
   if (assignmentObj && assignmentObj.bundle_code) {
-    fetch(`/api/public/bundle/${assignmentObj.bundle_code}`)
+    apiFetch(`/api/public/bundle/${assignmentObj.bundle_code}`)
       .then(res => res.json())
       .then(d => {
         if (d.success && d.tasks) {
@@ -275,7 +275,7 @@ async function createAssignmentLink() {
   formData.append('tasks', JSON.stringify(tasksPayload));
 
   try {
-    const res = await fetch('/api/assignments/create-bundle', { method: 'POST', body: formData });
+    const res = await apiFetch('/api/assignments/create-bundle', { method: 'POST', body: formData });
     const d = await res.json();
 
     if (d.success) {
@@ -368,7 +368,7 @@ async function loadBundleManagerTasks() {
   const container = document.getElementById('bundle-tasks-list-container');
   container.innerHTML = 'Loading tasks...';
   try {
-    const res = await fetch(`/api/public/bundle/${activeBundleCode}`);
+    const res = await apiFetch(`/api/public/bundle/${activeBundleCode}`);
     const d = await res.json();
     if (d.success && d.tasks) {
       container.innerHTML = d.tasks.map(t => `
@@ -403,7 +403,7 @@ async function renameSubTask(taskCode) {
   }
 
   try {
-    const res = await fetch(`/api/assignments/tasks/${taskCode}/rename`, {
+    const res = await apiFetch(`/api/assignments/tasks/${taskCode}/rename`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: newTitle })
@@ -421,7 +421,7 @@ async function renameSubTask(taskCode) {
 
       const assignmentObj = allAssignmentsMap[activeCode];
       if (assignmentObj && assignmentObj.bundle_code) {
-        const bundleRes = await fetch(`/api/public/bundle/${assignmentObj.bundle_code}`);
+        const bundleRes = await apiFetch(`/api/public/bundle/${assignmentObj.bundle_code}`);
         const bundleData = await bundleRes.json();
         if (bundleData.success && bundleData.tasks) {
           renderBundleTabs(bundleData.tasks);
@@ -445,7 +445,7 @@ async function deleteSubTask(taskCode) {
   if (!confirmed) return;
 
   try {
-    const res = await fetch(`/api/assignments/tasks/${taskCode}`, { method: 'DELETE' });
+    const res = await apiFetch(`/api/assignments/tasks/${taskCode}`, { method: 'DELETE' });
     const d = await res.json();
     if (d.success) {
       showToast(d.message);
@@ -455,7 +455,7 @@ async function deleteSubTask(taskCode) {
 
       const assignmentObj = allAssignmentsMap[activeCode];
       if (assignmentObj && assignmentObj.bundle_code) {
-        const bundleRes = await fetch(`/api/public/bundle/${assignmentObj.bundle_code}`);
+        const bundleRes = await apiFetch(`/api/public/bundle/${assignmentObj.bundle_code}`);
         const bundleData = await bundleRes.json();
         if (bundleData.success && bundleData.tasks) {
           renderBundleTabs(bundleData.tasks);
@@ -489,7 +489,7 @@ async function addNewSubTaskToBundle() {
   newSubtaskSchemeFiles.forEach(f => formData.append('scheme', f));
 
   try {
-    const res = await fetch(`/api/assignments/bundle/${activeBundleCode}/tasks`, {
+    const res = await apiFetch(`/api/assignments/bundle/${activeBundleCode}/tasks`, {
       method: 'POST',
       body: formData
     });
@@ -506,7 +506,7 @@ async function addNewSubTaskToBundle() {
 
       const assignmentObj = allAssignmentsMap[activeCode];
       if (assignmentObj && assignmentObj.bundle_code) {
-        const bundleRes = await fetch(`/api/public/bundle/${assignmentObj.bundle_code}`);
+        const bundleRes = await apiFetch(`/api/public/bundle/${assignmentObj.bundle_code}`);
         const bundleData = await bundleRes.json();
         if (bundleData.success && bundleData.tasks) {
           renderBundleTabs(bundleData.tasks);
@@ -538,7 +538,7 @@ async function deleteActiveAssignment() {
   if (!confirmed) return;
 
   try {
-    const res = await fetch(`/api/assignments/${activeCode}`, { method: 'DELETE' });
+    const res = await apiFetch(`/api/assignments/${activeCode}`, { method: 'DELETE' });
     const d = await res.json();
 
     if (d.success) {
@@ -626,7 +626,7 @@ async function saveAssignmentDeadline() {
   btn.textContent = 'Saving...';
 
   try {
-    const res = await fetch(`/api/assignments/${activeCode}/update-deadline`, {
+    const res = await apiFetch(`/api/assignments/${activeCode}/update-deadline`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deadline: newDeadlineIso })
@@ -871,7 +871,7 @@ async function generateMcqTest() {
     if (progressFill) progressFill.style.width = '65%';
     if (progressLabel) progressLabel.textContent = 'Analyzing PDF & generating multiple-choice questions...';
 
-    const res = await fetch('/api/mcq/generate', {
+    const res = await apiFetch('/api/mcq/generate', {
       method: 'POST',
       body: fd
     });
@@ -924,7 +924,7 @@ async function generateMcqTest() {
 
 async function loadMcqReview(testId) {
   try {
-    const res = await fetch(`/api/mcq/${testId}`);
+    const res = await apiFetch(`/api/mcq/${testId}`);
     if (res.status === 401 || res.status === 403) {
       alert('Your session has expired. Please log in again.');
       window.location.replace('/login.html');
@@ -1269,7 +1269,7 @@ async function executeQuestionSave(questionId) {
   }
 
   try {
-    const res = await fetch(`/api/mcq/${currentMcqTestId}/questions/${questionId}`, {
+    const res = await apiFetch(`/api/mcq/${currentMcqTestId}/questions/${questionId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1327,7 +1327,7 @@ window.uploadMcqOptionImage = async function(questionId, optIdx, fileInput) {
 
   try {
     showAutoSaveIndicator('saving');
-    const res = await fetch('/api/online-tests/upload-option-image', {
+    const res = await apiFetch('/api/online-tests/upload-option-image', {
       method: 'POST',
       body: formData
     });
@@ -1373,7 +1373,7 @@ async function addBlankMcqQuestion() {
   if (!currentMcqTestId) return;
 
   try {
-    const res = await fetch(`/api/mcq/${currentMcqTestId}/questions`, {
+    const res = await apiFetch(`/api/mcq/${currentMcqTestId}/questions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' }
     });
@@ -1401,7 +1401,7 @@ async function deleteMcqQuestion(questionId) {
   if (!confirmed) return;
 
   try {
-    const res = await fetch(`/api/mcq/${currentMcqTestId}/questions/${questionId}`, {
+    const res = await apiFetch(`/api/mcq/${currentMcqTestId}/questions/${questionId}`, {
       method: 'DELETE'
     });
 
@@ -1482,7 +1482,7 @@ async function publishMcqTest() {
   if (btn2) btn2.disabled = true;
 
   try {
-    const res = await fetch(`/api/mcq/${currentMcqTestId}/publish`, {
+    const res = await apiFetch(`/api/mcq/${currentMcqTestId}/publish`, {
       method: 'POST'
     });
 

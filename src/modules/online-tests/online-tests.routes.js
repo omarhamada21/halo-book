@@ -9,17 +9,19 @@ import { getMissingFilebaseEnvVars, generateSignedAudioUrl, generateSignedImageU
 import { delay } from '../../lib/delay.js';
 import { isInvalidOrCollidedDeviceId } from '../../lib/deviceId.js';
 import { extractImagesFromPdf } from '../../lib/pdf.js';
-import { authenticateToken, requireApprovedUser } from '../../middleware/auth.js';
-import { getClientIp } from '../../middleware/rateLimit.js';
+import { authenticateToken, requireApprovedUser, resolveOptionalUser } from '../../middleware/auth.js';
+import { getClientIp, rateLimit } from '../../middleware/rateLimit.js';
+import { staffOnly } from '../../middleware/tenant.js';
 import { onlineTestUpload, optionImgUpload } from '../../middleware/uploads.js';
 import { validateOnlineTestStructure, generateUniqueOnlineTestCode, getAuthoritativeTestOrCheckAuth, evaluateAndDiagnoseAttempt } from './online-tests.helpers.js';
+
+const staff = [authenticateToken, requireApprovedUser, ...staffOnly];
 
 export function registerOnlineTestRoutes(app) {
 
 app.post(
   '/api/online-tests/generate',
-  authenticateToken,
-  requireApprovedUser,
+  ...staff,
   (req, res, next) => {
     onlineTestUpload.any()(req, res, (err) => {
       if (err) {
@@ -388,9 +390,10 @@ OUTPUT SCHEMA (Strict JSON):
         try {
           testCode = await generateUniqueOnlineTestCode();
           const testInsert = await db.execute({
-            sql: `INSERT INTO online_tests (teacher_id, title, deadline, status, code, audio_path, extra_instructions, created_at)
-                  VALUES (?, ?, ?, 'draft', ?, ?, ?, datetime('now'))`,
+            sql: `INSERT INTO online_tests (org_id, teacher_id, title, deadline, status, code, audio_path, extra_instructions, created_at)
+                  VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, datetime('now'))`,
             args: [
+              req.ctx.orgId,
               req.user.id,
               title.trim(),
               deadlineVal,
@@ -492,12 +495,11 @@ OUTPUT SCHEMA (Strict JSON):
       }
       if (testId) {
         try {
-          await db.execute({
-            sql: 'DELETE FROM online_test_questions WHERE section_id IN (SELECT id FROM online_test_sections WHERE test_id = ?)',
-            args: [testId]
-          });
-          await db.execute({ sql: 'DELETE FROM online_test_sections WHERE test_id = ?', args: [testId] });
-          await db.execute({ sql: 'DELETE FROM online_tests WHERE id = ?', args: [testId] });
+          await db.batch([
+            { sql: 'DELETE FROM online_test_questions WHERE section_id IN (SELECT id FROM online_test_sections WHERE test_id = ?)', args: [testId] },
+            { sql: 'DELETE FROM online_test_sections WHERE test_id = ?', args: [testId] },
+            { sql: 'DELETE FROM online_tests WHERE id = ?', args: [testId] }
+          ], 'write');
         } catch (_) { }
       }
       console.error('Error generating online test:', err);
@@ -527,7 +529,7 @@ OUTPUT SCHEMA (Strict JSON):
 // ----------------- ONLINE TESTS: TEACHER REVIEW & MANAGEMENT API -----------------
 
 // 1. GET /api/online-tests - List all tests for the authenticated teacher ONLY (strict tenancy)
-app.get('/api/online-tests', authenticateToken, requireApprovedUser, async (req, res) => {
+app.get('/api/online-tests', ...staff, async (req, res) => {
   try {
     const sql = `
       SELECT t.id, t.teacher_id, t.title, t.deadline, t.status, t.code, t.audio_path, t.created_at,
@@ -535,10 +537,11 @@ app.get('/api/online-tests', authenticateToken, requireApprovedUser, async (req,
              (SELECT COUNT(*) FROM online_test_sections s WHERE s.test_id = t.id) AS section_count,
              (SELECT COALESCE(SUM(q.points), 0) FROM online_test_questions q WHERE q.section_id IN (SELECT id FROM online_test_sections WHERE test_id = t.id)) AS total_marks
       FROM online_tests t
-      WHERE t.teacher_id = ?
+      WHERE t.org_id = ?${req.ctx.role === 'admin' ? '' : ' AND t.teacher_id = ?'}
       ORDER BY t.created_at DESC, t.id DESC
     `;
-    const result = await db.execute({ sql, args: [req.user.id] });
+    const args = req.ctx.role === 'admin' ? [req.ctx.orgId] : [req.ctx.orgId, req.user.id];
+    const result = await db.execute({ sql, args });
     return res.json({ success: true, tests: result.rows || [] });
   } catch (err) {
     console.error('Error fetching online tests:', err);
@@ -547,14 +550,14 @@ app.get('/api/online-tests', authenticateToken, requireApprovedUser, async (req,
 });
 
 // 2. GET /api/online-tests/:testId - Get complete nested test details with sections & questions
-app.get('/api/online-tests/:testId', authenticateToken, requireApprovedUser, async (req, res) => {
+app.get('/api/online-tests/:testId', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     if (isNaN(testId) || testId <= 0) {
       return res.status(400).json({ success: false, error: 'Invalid test ID format.' });
     }
 
-    const auth = await getAuthoritativeTestOrCheckAuth(testId, req.user);
+    const auth = await getAuthoritativeTestOrCheckAuth(testId, req);
     if (!auth.test) {
       return res.status(auth.status).json({ success: false, error: auth.error });
     }
@@ -693,14 +696,14 @@ app.get('/api/online-tests/:testId', authenticateToken, requireApprovedUser, asy
 });
 
 // 3. PATCH /api/online-tests/:testId - Update test metadata (title, deadline, extra_instructions, status)
-app.patch('/api/online-tests/:testId', authenticateToken, requireApprovedUser, async (req, res) => {
+app.patch('/api/online-tests/:testId', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     if (isNaN(testId) || testId <= 0) {
       return res.status(400).json({ success: false, error: 'Invalid test ID.' });
     }
 
-    const auth = await getAuthoritativeTestOrCheckAuth(testId, req.user);
+    const auth = await getAuthoritativeTestOrCheckAuth(testId, req);
     if (!auth.test) {
       return res.status(auth.status).json({ success: false, error: auth.error });
     }
@@ -751,14 +754,14 @@ app.patch('/api/online-tests/:testId', authenticateToken, requireApprovedUser, a
 });
 
 // 4. GET /api/online-tests/:testId/audio-url - Fetch a fresh signed URL for audio on demand
-app.get('/api/online-tests/:testId/audio-url', authenticateToken, requireApprovedUser, async (req, res) => {
+app.get('/api/online-tests/:testId/audio-url', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     if (isNaN(testId) || testId <= 0) {
       return res.status(400).json({ success: false, error: 'Invalid test ID.' });
     }
 
-    const auth = await getAuthoritativeTestOrCheckAuth(testId, req.user);
+    const auth = await getAuthoritativeTestOrCheckAuth(testId, req);
     if (!auth.test) {
       return res.status(auth.status).json({ success: false, error: auth.error });
     }
@@ -781,7 +784,7 @@ app.get('/api/online-tests/:testId/audio-url', authenticateToken, requireApprove
 });
 
 // 5. PATCH /api/online-tests/:testId/sections/:sectionId - Update section metadata
-app.patch('/api/online-tests/:testId/sections/:sectionId', authenticateToken, requireApprovedUser, async (req, res) => {
+app.patch('/api/online-tests/:testId/sections/:sectionId', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     const sectionId = parseInt(req.params.sectionId, 10);
@@ -789,7 +792,7 @@ app.patch('/api/online-tests/:testId/sections/:sectionId', authenticateToken, re
       return res.status(400).json({ success: false, error: 'Invalid test or section ID.' });
     }
 
-    const auth = await getAuthoritativeTestOrCheckAuth(testId, req.user);
+    const auth = await getAuthoritativeTestOrCheckAuth(testId, req);
     if (!auth.test) {
       return res.status(auth.status).json({ success: false, error: auth.error });
     }
@@ -836,7 +839,7 @@ app.patch('/api/online-tests/:testId/sections/:sectionId', authenticateToken, re
 });
 
 // 6. PATCH /api/online-tests/:testId/questions/:questionId - Inline Autosave for questions
-app.patch('/api/online-tests/:testId/questions/:questionId', authenticateToken, requireApprovedUser, async (req, res) => {
+app.patch('/api/online-tests/:testId/questions/:questionId', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     const questionId = parseInt(req.params.questionId, 10);
@@ -844,7 +847,7 @@ app.patch('/api/online-tests/:testId/questions/:questionId', authenticateToken, 
       return res.status(400).json({ success: false, error: 'Invalid test or question ID.' });
     }
 
-    const auth = await getAuthoritativeTestOrCheckAuth(testId, req.user);
+    const auth = await getAuthoritativeTestOrCheckAuth(testId, req);
     if (!auth.test) {
       return res.status(auth.status).json({ success: false, error: auth.error });
     }
@@ -948,8 +951,7 @@ app.patch('/api/online-tests/:testId/questions/:questionId', authenticateToken, 
 // 6b. POST /api/online-tests/:testId/questions/:questionId/options/:optIdx/image - Manual fallback image upload for visual options
 app.post(
   '/api/online-tests/:testId/questions/:questionId/options/:optIdx/image',
-  authenticateToken,
-  requireApprovedUser,
+  ...staff,
   (req, res, next) => {
     onlineTestUpload.single('image')(req, res, (err) => {
       if (err) {
@@ -973,7 +975,7 @@ app.post(
         return res.status(400).json({ success: false, error: 'Image file is required.' });
       }
 
-      const auth = await getAuthoritativeTestOrCheckAuth(testId, req.user);
+      const auth = await getAuthoritativeTestOrCheckAuth(testId, req);
       if (!auth.test) {
         if (req.file?.path) { try { fs.unlinkSync(req.file.path); } catch (_) {} }
         return res.status(auth.status).json({ success: false, error: auth.error });
@@ -1053,7 +1055,7 @@ app.post(
 );
 
 // 7. POST /api/online-tests/:testId/sections/:sectionId/questions - Add question to a section
-app.post('/api/online-tests/:testId/sections/:sectionId/questions', authenticateToken, requireApprovedUser, async (req, res) => {
+app.post('/api/online-tests/:testId/sections/:sectionId/questions', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     const sectionId = parseInt(req.params.sectionId, 10);
@@ -1061,7 +1063,7 @@ app.post('/api/online-tests/:testId/sections/:sectionId/questions', authenticate
       return res.status(400).json({ success: false, error: 'Invalid test or section ID.' });
     }
 
-    const auth = await getAuthoritativeTestOrCheckAuth(testId, req.user);
+    const auth = await getAuthoritativeTestOrCheckAuth(testId, req);
     if (!auth.test) {
       return res.status(auth.status).json({ success: false, error: auth.error });
     }
@@ -1128,7 +1130,7 @@ app.post('/api/online-tests/:testId/sections/:sectionId/questions', authenticate
 });
 
 // 8. DELETE /api/online-tests/:testId/questions/:questionId - Delete question
-app.delete('/api/online-tests/:testId/questions/:questionId', authenticateToken, requireApprovedUser, async (req, res) => {
+app.delete('/api/online-tests/:testId/questions/:questionId', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     const questionId = parseInt(req.params.questionId, 10);
@@ -1136,7 +1138,7 @@ app.delete('/api/online-tests/:testId/questions/:questionId', authenticateToken,
       return res.status(400).json({ success: false, error: 'Invalid test or question ID.' });
     }
 
-    const auth = await getAuthoritativeTestOrCheckAuth(testId, req.user);
+    const auth = await getAuthoritativeTestOrCheckAuth(testId, req);
     if (!auth.test) {
       return res.status(auth.status).json({ success: false, error: auth.error });
     }
@@ -1163,7 +1165,7 @@ app.delete('/api/online-tests/:testId/questions/:questionId', authenticateToken,
   }
 });
 
-app.post('/api/online-tests/upload-option-image', authenticateToken, requireApprovedUser, optionImgUpload.single('image'), async (req, res) => {
+app.post('/api/online-tests/upload-option-image', ...staff, optionImgUpload.single('image'), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ success: false, error: 'No image file uploaded' });
     const publicUrl = `/uploads/option-images/${req.file.filename}`;
@@ -1174,7 +1176,7 @@ app.post('/api/online-tests/upload-option-image', authenticateToken, requireAppr
   }
 });
 
-app.post('/api/mcq/upload-option-image', authenticateToken, requireApprovedUser, optionImgUpload.single('image'), async (req, res) => {
+app.post('/api/mcq/upload-option-image', ...staff, optionImgUpload.single('image'), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ success: false, error: 'No image file uploaded' });
     const publicUrl = `/uploads/option-images/${req.file.filename}`;
@@ -1186,14 +1188,14 @@ app.post('/api/mcq/upload-option-image', authenticateToken, requireApprovedUser,
 });
 
 // 9. POST /api/online-tests/:testId/publish - Publish the test with strict completeness verification
-app.post('/api/online-tests/:testId/publish', authenticateToken, requireApprovedUser, async (req, res) => {
+app.post('/api/online-tests/:testId/publish', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     if (isNaN(testId) || testId <= 0) {
       return res.status(400).json({ success: false, error: 'Invalid test ID.' });
     }
 
-    const auth = await getAuthoritativeTestOrCheckAuth(testId, req.user);
+    const auth = await getAuthoritativeTestOrCheckAuth(testId, req);
     if (!auth.test) {
       return res.status(auth.status).json({ success: false, error: auth.error });
     }
@@ -1293,14 +1295,14 @@ app.post('/api/online-tests/:testId/publish', authenticateToken, requireApproved
 });
 
 // 10. DELETE /api/online-tests/:testId - Delete entire test and related data
-app.delete('/api/online-tests/:testId', authenticateToken, requireApprovedUser, async (req, res) => {
+app.delete('/api/online-tests/:testId', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     if (isNaN(testId) || testId <= 0) {
       return res.status(400).json({ success: false, error: 'Invalid test ID.' });
     }
 
-    const auth = await getAuthoritativeTestOrCheckAuth(testId, req.user);
+    const auth = await getAuthoritativeTestOrCheckAuth(testId, req);
     if (!auth.test) {
       return res.status(auth.status).json({ success: false, error: auth.error });
     }
@@ -1367,25 +1369,13 @@ app.delete('/api/online-tests/:testId', authenticateToken, requireApprovedUser, 
       await deleteStorageFiles(filesToDelete);
     }
 
-    await db.execute({
-      sql: 'DELETE FROM online_test_attempts WHERE test_id = ?',
-      args: [testId]
-    });
-
-    await db.execute({
-      sql: 'DELETE FROM online_test_questions WHERE section_id IN (SELECT id FROM online_test_sections WHERE test_id = ?)',
-      args: [testId]
-    });
-
-    await db.execute({
-      sql: 'DELETE FROM online_test_sections WHERE test_id = ?',
-      args: [testId]
-    });
-
-    await db.execute({
-      sql: 'DELETE FROM online_tests WHERE id = ?',
-      args: [testId]
-    });
+    // Explicit child deletes: FK cascades are not guaranteed on remote Turso connections
+    await db.batch([
+      { sql: 'DELETE FROM online_test_attempts WHERE test_id = ?', args: [testId] },
+      { sql: 'DELETE FROM online_test_questions WHERE section_id IN (SELECT id FROM online_test_sections WHERE test_id = ?)', args: [testId] },
+      { sql: 'DELETE FROM online_test_sections WHERE test_id = ?', args: [testId] },
+      { sql: 'DELETE FROM online_tests WHERE id = ?', args: [testId] }
+    ], 'write');
 
     return res.json({ success: true, message: 'Online test deleted successfully.' });
   } catch (err) {
@@ -1397,14 +1387,14 @@ app.delete('/api/online-tests/:testId', authenticateToken, requireApprovedUser, 
 // ----------------- ONLINE TESTS: TEACHER SUBMISSIONS & OVERRIDE API -----------------
 
 // 11. GET /api/online-tests/:testId/attempts - List student attempts
-app.get('/api/online-tests/:testId/attempts', authenticateToken, requireApprovedUser, async (req, res) => {
+app.get('/api/online-tests/:testId/attempts', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     if (isNaN(testId) || testId <= 0) {
       return res.status(400).json({ success: false, error: 'Invalid test ID.' });
     }
 
-    const auth = await getAuthoritativeTestOrCheckAuth(testId, req.user);
+    const auth = await getAuthoritativeTestOrCheckAuth(testId, req);
     if (!auth.test) {
       return res.status(auth.status).json({ success: false, error: auth.error });
     }
@@ -1429,7 +1419,7 @@ app.get('/api/online-tests/:testId/attempts', authenticateToken, requireApproved
 });
 
 // 12. GET /api/online-tests/:testId/attempts/:attemptId - Detailed attempt breakdown
-app.get('/api/online-tests/:testId/attempts/:attemptId', authenticateToken, requireApprovedUser, async (req, res) => {
+app.get('/api/online-tests/:testId/attempts/:attemptId', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     const attemptId = parseInt(req.params.attemptId, 10);
@@ -1437,7 +1427,7 @@ app.get('/api/online-tests/:testId/attempts/:attemptId', authenticateToken, requ
       return res.status(400).json({ success: false, error: 'Invalid test or attempt ID.' });
     }
 
-    const auth = await getAuthoritativeTestOrCheckAuth(testId, req.user);
+    const auth = await getAuthoritativeTestOrCheckAuth(testId, req);
     if (!auth.test) {
       return res.status(auth.status).json({ success: false, error: auth.error });
     }
@@ -1576,7 +1566,7 @@ app.get('/api/online-tests/:testId/attempts/:attemptId', authenticateToken, requ
 });
 
 // 13. PATCH /api/online-tests/:testId/attempts/:attemptId - Teacher manual override
-app.patch('/api/online-tests/:testId/attempts/:attemptId', authenticateToken, requireApprovedUser, async (req, res) => {
+app.patch('/api/online-tests/:testId/attempts/:attemptId', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     const attemptId = parseInt(req.params.attemptId, 10);
@@ -1584,7 +1574,7 @@ app.patch('/api/online-tests/:testId/attempts/:attemptId', authenticateToken, re
       return res.status(400).json({ success: false, error: 'Invalid test or attempt ID.' });
     }
 
-    const auth = await getAuthoritativeTestOrCheckAuth(testId, req.user);
+    const auth = await getAuthoritativeTestOrCheckAuth(testId, req);
     if (!auth.test) {
       return res.status(auth.status).json({ success: false, error: auth.error });
     }
@@ -1648,7 +1638,7 @@ app.patch('/api/online-tests/:testId/attempts/:attemptId', authenticateToken, re
 });
 
 // 14. DELETE /api/online-tests/:testId/attempts/:attemptId - Delete attempt
-app.delete('/api/online-tests/:testId/attempts/:attemptId', authenticateToken, requireApprovedUser, async (req, res) => {
+app.delete('/api/online-tests/:testId/attempts/:attemptId', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
     const attemptId = parseInt(req.params.attemptId, 10);
@@ -1656,7 +1646,7 @@ app.delete('/api/online-tests/:testId/attempts/:attemptId', authenticateToken, r
       return res.status(400).json({ success: false, error: 'Invalid test or attempt ID.' });
     }
 
-    const auth = await getAuthoritativeTestOrCheckAuth(testId, req.user);
+    const auth = await getAuthoritativeTestOrCheckAuth(testId, req);
     if (!auth.test) {
       return res.status(auth.status).json({ success: false, error: auth.error });
     }
@@ -1718,7 +1708,7 @@ app.get('/api/public/online-tests/:code', async (req, res) => {
     }
 
     const testRes = await db.execute({
-      sql: `SELECT t.id, t.title, t.teacher_id, t.deadline, t.status, t.code, t.audio_path, t.extra_instructions, u.name AS teacher_name
+      sql: `SELECT t.id, t.title, t.teacher_id, t.deadline, t.status, t.code, t.audio_path, t.extra_instructions, u.full_name AS teacher_name
             FROM online_tests t
             LEFT JOIN users u ON t.teacher_id = u.id
             WHERE t.code = ? AND t.status = 'published'`,
@@ -1907,7 +1897,7 @@ app.get('/api/public/online-tests/:code/status', async (req, res) => {
     }
 
     const attemptRes = await db.execute({
-      sql: 'SELECT id, submitted_at, status FROM online_test_attempts WHERE test_id = ? AND device_id = ? ORDER BY id DESC LIMIT 1',
+      sql: 'SELECT id, submitted_at, status FROM online_test_attempts WHERE test_id = ? AND device_lock = ? ORDER BY id DESC LIMIT 1',
       args: [test.id, deviceId]
     });
 
@@ -1959,6 +1949,7 @@ app.get('/api/public/online-tests/:code/audio-url', async (req, res) => {
 // 4. POST /api/public/online-tests/:code/submit - Student exam submission handler
 app.post(
   '/api/public/online-tests/:code/submit',
+  rateLimit({ windowMs: 60 * 1000, max: 10 }),
   express.text({ type: '*/*', limit: '50mb' }),
   async (req, res) => {
     try {
@@ -1993,7 +1984,7 @@ app.post(
       }
 
       const testRes = await db.execute({
-        sql: "SELECT id, deadline, status FROM online_tests WHERE code = ? AND status = 'published'",
+        sql: "SELECT id, org_id, deadline, status FROM online_tests WHERE code = ? AND status = 'published'",
         args: [code]
       });
 
@@ -2011,7 +2002,7 @@ app.post(
       // Check device duplicate
       if (cleanDeviceId && !isInvalidOrCollidedDeviceId(cleanDeviceId)) {
         const existingAttempt = await db.execute({
-          sql: 'SELECT id FROM online_test_attempts WHERE test_id = ? AND device_id = ? LIMIT 1',
+          sql: 'SELECT id FROM online_test_attempts WHERE test_id = ? AND device_lock = ? LIMIT 1',
           args: [test.id, cleanDeviceId]
         });
         if (existingAttempt.rows.length > 0) {
@@ -2192,22 +2183,48 @@ app.post(
 
       const initialStatus = hasWritingQuestions ? 'pending_review' : 'graded';
 
-      const insertRes = await db.execute({
-        sql: `INSERT INTO online_test_attempts (test_id, student_name, device_id, ip_address, answers, score, max_score, status, termination_reason, security_violations)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        args: [
-          test.id,
-          cleanName,
-          cleanDeviceId || null,
-          clientIp || null,
-          JSON.stringify(gradedAnswers),
-          initialObjectiveScore,
-          maxMarks,
-          initialStatus,
-          cleanTerminationReason,
-          cleanViolations
-        ]
-      });
+      const optionalUser = await resolveOptionalUser(req);
+      let studentId = null;
+      if (optionalUser && optionalUser.role === 'student') {
+        const member = await db.execute({
+          sql: "SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ? AND role = 'student' AND status = 'active'",
+          args: [test.org_id, optionalUser.id]
+        });
+        if (member.rows.length) studentId = optionalUser.id;
+      }
+
+      // The unique (test_id, device_lock) index closes the race between the device check above and this insert
+      let insertRes;
+      try {
+        insertRes = await db.execute({
+          sql: `INSERT INTO online_test_attempts (org_id, test_id, student_id, student_name, device_id, device_lock, ip_address, answers, score, max_score, status, termination_reason, security_violations)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            test.org_id,
+            test.id,
+            studentId,
+            cleanName,
+            cleanDeviceId || null,
+            cleanDeviceId && !isInvalidOrCollidedDeviceId(cleanDeviceId) ? cleanDeviceId : null,
+            clientIp || null,
+            JSON.stringify(gradedAnswers),
+            initialObjectiveScore,
+            maxMarks,
+            initialStatus,
+            cleanTerminationReason,
+            cleanViolations
+          ]
+        });
+      } catch (insertErr) {
+        if (/UNIQUE constraint failed/i.test(String(insertErr.message))) {
+          return res.status(409).json({
+            success: false,
+            error: 'already_submitted',
+            message: 'An exam attempt from this device has already been submitted.'
+          });
+        }
+        throw insertErr;
+      }
 
       const attemptId = Number(insertRes.lastInsertRowid);
 

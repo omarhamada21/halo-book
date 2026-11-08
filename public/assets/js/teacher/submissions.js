@@ -107,7 +107,7 @@ async function executeSubmissionPatch(subId) {
   entry.inFlight = true;
 
   try {
-    const res = await fetch(`/api/assignments/${encodeURIComponent(entry.code)}/submissions/${encodeURIComponent(subId)}`, {
+    const res = await apiFetch(`/api/assignments/${encodeURIComponent(entry.code)}/submissions/${encodeURIComponent(subId)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -503,7 +503,7 @@ async function fetchLiveSubmissions() {
 
   isPollingActive = true;
   try {
-    const res = await fetch(`/api/assignments/${encodeURIComponent(activeCode)}/submissions`);
+    const res = await apiFetch(`/api/assignments/${encodeURIComponent(activeCode)}/submissions`);
     const d = await res.json();
     if (d.success) {
       const incoming = d.submissions || [];
@@ -604,7 +604,7 @@ const inFlightDiagnostics = new Set();
 
 async function autoTriggerListeningDiagnostics(testId, attemptId) {
   try {
-    const res = await fetch(`/api/mcq/${testId}/attempts/${attemptId}/diagnose`, {
+    const res = await apiFetch(`/api/mcq/${testId}/attempts/${attemptId}/diagnose`, {
       method: 'POST',
       headers: getAuthHeaders()
     });
@@ -901,7 +901,7 @@ async function deleteStudentSubmission(subId, studentName) {
   if (!confirmed) return;
 
   try {
-    const res = await fetch(`/api/assignments/${encodeURIComponent(activeCode)}/submissions/${numericId}`, {
+    const res = await apiFetch(`/api/assignments/${encodeURIComponent(activeCode)}/submissions/${numericId}`, {
       method: 'DELETE'
     });
     const d = await res.json();
@@ -938,7 +938,7 @@ async function toggleSubmissionLogsModal() {
   tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; padding:12px;">Loading timestamps...</td></tr>';
 
   try {
-    const res = await fetch(`/api/assignments/${activeCode}/logs`);
+    const res = await apiFetch(`/api/assignments/${activeCode}/logs`);
     const d = await res.json();
     if (d.success && d.logs && d.logs.length > 0) {
       tbody.innerHTML = d.logs.map(log => {
@@ -1092,7 +1092,7 @@ function switchSubmissionsView(mode) {
 
 async function loadTeacherMcqTests() {
   try {
-    const res = await fetch('/api/mcq/teacher/tests');
+    const res = await apiFetch('/api/mcq/teacher/tests');
     const d = await res.json();
     if (d.success && Array.isArray(d.tests)) {
       const select = document.getElementById('mcq-tests-select');
@@ -1144,7 +1144,7 @@ async function loadSelectedMcqTest(code) {
   if (typeof stopLivePolling === 'function') stopLivePolling();
 
   try {
-    const res = await fetch(`/api/mcq/${encodeURIComponent(code)}/attempts`);
+    const res = await apiFetch(`/api/mcq/${encodeURIComponent(code)}/attempts`);
     const d = await res.json();
     if (d.success && d.test) {
       activeMcqTestObj = d.test;
@@ -1250,7 +1250,7 @@ async function fetchLiveMcqAttempts() {
 
   isMcqPollingActive = true;
   try {
-    const res = await fetch(`/api/mcq/${encodeURIComponent(activeMcqCode)}/attempts`);
+    const res = await apiFetch(`/api/mcq/${encodeURIComponent(activeMcqCode)}/attempts`);
     const d = await res.json();
     if (d.success) {
       activeMcqTestObj = d.test;
@@ -1449,7 +1449,7 @@ async function deleteMcqAttempt(attemptId, studentName) {
   if (!confirmed) return;
 
   try {
-    const res = await fetch(`/api/mcq/${encodeURIComponent(activeMcqCode)}/attempts/${numericId}`, {
+    const res = await apiFetch(`/api/mcq/${encodeURIComponent(activeMcqCode)}/attempts/${numericId}`, {
       method: 'DELETE'
     });
     const d = await res.json();
@@ -1479,7 +1479,7 @@ async function confirmDeleteCurrentMcqTest() {
   if (!confirmed) return;
 
   try {
-    const res = await fetch(`/api/mcq/${activeMcqTestObj.id}`, {
+    const res = await apiFetch(`/api/mcq/${activeMcqTestObj.id}`, {
       method: 'DELETE'
     });
     const d = await res.json();
@@ -1517,7 +1517,7 @@ async function runListeningDiagnostics(testId, attemptId) {
     btn.textContent = '⏳ Analyzing with IG Framework...';
   }
   try {
-    const res = await fetch(`/api/mcq/${testId}/attempts/${attemptId}/diagnose`, {
+    const res = await apiFetch(`/api/mcq/${testId}/attempts/${attemptId}/diagnose`, {
       method: 'POST',
       headers: getAuthHeaders()
     });

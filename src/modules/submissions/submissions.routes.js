@@ -1,11 +1,30 @@
 import { db } from '../../db/client.js';
-import { callGemini } from '../../integrations/gemini.js';
+import { callGemini, callGeminiDetailed } from '../../integrations/gemini.js';
 import { isInvalidOrCollidedDeviceId } from '../../lib/deviceId.js';
 import { isImage, isPdf } from '../../lib/fileTypes.js';
+import { parseAwardedScore } from '../../lib/score.js';
 import { extractText, calculateTextSimilarity } from '../../lib/text.js';
-import { authenticateToken, requireApprovedUser } from '../../middleware/auth.js';
+import { authenticateToken, requireApprovedUser, resolveOptionalUser } from '../../middleware/auth.js';
 import { getClientIp, rateLimit } from '../../middleware/rateLimit.js';
+import { staffOnly } from '../../middleware/tenant.js';
 import { upload } from '../../middleware/uploads.js';
+
+const ESSAY_PROMPT_VERSION = 'essay-v1';
+
+function isUniqueViolation(err) {
+  return /UNIQUE constraint failed/i.test(String(err && err.message));
+}
+
+// A logged-in student who is an active member of the assignment's org gets the submission linked to their account
+async function resolveStudentId(req, orgId) {
+  const user = await resolveOptionalUser(req);
+  if (!user || user.role !== 'student') return null;
+  const member = await db.execute({
+    sql: "SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ? AND role = 'student' AND status = 'active'",
+    args: [orgId, user.id]
+  });
+  return member.rows.length ? user.id : null;
+}
 
 export function registerSubmissionRoutes(app) {
 
@@ -15,6 +34,7 @@ app.post(
   rateLimit({ windowMs: 60 * 1000, max: 10 }),
   upload.fields([{ name: 'pages', maxCount: 20 }]),
   async (req, res) => {
+    let submissionId = null;
     try {
       const { code } = req.params;
       const studentNameInput = (req.body.studentName || '').trim();
@@ -26,33 +46,23 @@ app.post(
       }
 
       const assignResult = await db.execute({
-        sql: `SELECT a.*, u.name as teacher_name 
-              FROM assignments a 
-              JOIN users u ON a.teacher_id = u.id 
+        sql: `SELECT a.id, a.org_id, a.code, a.title, a.due_at, u.full_name as teacher_name,
+                     m.scheme_text, m.scheme_files_json
+              FROM assignments a
+              JOIN users u ON a.created_by = u.id
+              JOIN mark_schemes m ON m.id = a.mark_scheme_id
               WHERE a.code = ?`,
         args: [code]
       });
 
       const assignment = assignResult.rows[0];
       if (!assignment) return res.status(404).json({ error: 'Assignment not found.' });
+      const orgId = Number(assignment.org_id);
 
-      if (assignment.deadline) {
-        const ddlTime = new Date(assignment.deadline).getTime();
+      if (assignment.due_at) {
+        const ddlTime = new Date(assignment.due_at).getTime();
         if (!isNaN(ddlTime) && Date.now() > ddlTime) {
           return res.status(403).json({ error: 'Submission deadline has passed. Work is no longer accepted.' });
-        }
-      }
-
-      if (deviceIdInput && !isInvalidOrCollidedDeviceId(deviceIdInput)) {
-        const deviceCheck = await db.execute({
-          sql: 'SELECT id FROM submissions WHERE assignment_id = ? AND device_id = ?',
-          args: [assignment.id, deviceIdInput]
-        });
-
-        if (deviceCheck.rows.length > 0) {
-          return res.status(409).json({
-            error: 'This device has already submitted work for this assignment. Only one submission is permitted per device.'
-          });
         }
       }
 
@@ -66,6 +76,27 @@ app.post(
         });
       }
 
+      const studentId = await resolveStudentId(req, orgId);
+      const deviceLock = deviceIdInput && !isInvalidOrCollidedDeviceId(deviceIdInput) ? deviceIdInput : null;
+
+      // Inserting first claims the device/student slot atomically (unique indexes), before the slow AI call
+      try {
+        const inserted = await db.execute({
+          sql: `INSERT INTO submissions
+                (org_id, assignment_id, student_id, guest_name, device_id, device_lock, ip_address, page_count, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'grading')`,
+          args: [orgId, assignment.id, studentId, studentNameInput, deviceIdInput || null, deviceLock, clientIp || null, files.length]
+        });
+        submissionId = Number(inserted.lastInsertRowid);
+      } catch (err) {
+        if (isUniqueViolation(err)) {
+          return res.status(409).json({
+            error: 'This device has already submitted work for this assignment. Only one submission is permitted per device.'
+          });
+        }
+        throw err;
+      }
+
       const cachedSchemePayload = JSON.parse(assignment.scheme_files_json || '[]');
       const inputPayload = [...cachedSchemePayload];
 
@@ -75,7 +106,7 @@ Examine the student's attached work strictly against the provided marking scheme
 CRITICAL SCORING & MULTI-PAGE RULES:
 - The student's attached pages are CONTINUATION PAGES of the SAME single assessment/essay, NOT separate assessments.
 - DO NOT increase, multiply, or alter the total achievable marks based on the number of pages attached.
-- STRICT MARKING SCHEME ADHERENCE: Read the rubric carefully to find the EXACT total possible marks (e.g., out of 20, 25, 40, etc.). 
+- STRICT MARKING SCHEME ADHERENCE: Read the rubric carefully to find the EXACT total possible marks (e.g., out of 20, 25, 40, etc.).
 - The denominator in "total_score" and the sum of category maximums in "category_breakdown" MUST MATCH the total maximum score specified in the rubric exactly. NEVER invent or expand the total score beyond what the rubric states.
 
 INSTRUCTIONS:
@@ -123,34 +154,37 @@ Respond ONLY with valid JSON matching the schema.`;
       promptText += `\n\nSTUDENT WORK: ${files.length} attached document/image page(s).`;
       inputPayload.push(promptText);
 
+      let aiResult = null;
       let parsedFeedback = null;
       try {
-        const rawOutput = await callGemini(inputPayload);
-        parsedFeedback = JSON.parse(rawOutput);
+        aiResult = await callGeminiDetailed(inputPayload);
+        parsedFeedback = JSON.parse(aiResult.text);
       } catch (aiErr) {
         console.error('Gemini evaluation error:', aiErr);
-      }
-
-      if (!parsedFeedback) {
-        parsedFeedback = {
-          student_name: studentNameInput,
-          extracted_essay: '',
-          total_score: '—',
-          category_breakdown: '- Structure: 0/6\n- Content: 0/6\n- SPaG: 0/4',
-          mistakes: '- Please review image legibility manually',
-          weaknesses: '- Needs manual review',
-          ai_probability_score: 0,
-          ai_detection_notes: 'Analysis unverified',
-          web_similarity_score: 0
-        };
+        // Roll back the submission (releasing the device lock) so the student can retry; keep the failed run for audit
+        await db.batch([
+          { sql: 'DELETE FROM submissions WHERE id = ?', args: [submissionId] },
+          {
+            sql: `INSERT INTO ai_runs (org_id, submission_id, model, prompt_version, prompt, response, error, input_tokens, output_tokens, latency_ms)
+                  VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            args: [orgId, aiResult?.model || aiErr.model || 'unknown', ESSAY_PROMPT_VERSION, promptText,
+              aiResult?.text ?? null, String(aiErr.message || aiErr), aiResult?.inputTokens ?? null,
+              aiResult?.outputTokens ?? null, aiResult?.latencyMs ?? aiErr.latencyMs ?? null]
+          }
+        ], 'write');
+        submissionId = null;
+        return res.status(502).json({
+          error: 'We could not grade your work right now. Please try submitting again in a moment.'
+        });
       }
 
       let highestSimilarity = 0;
       let similarityDetails = 'No peer matches found.';
 
       const existingSubs = await db.execute({
-        sql: 'SELECT student_name, essay_text FROM submissions WHERE assignment_id = ? AND essay_text IS NOT NULL',
-        args: [assignment.id]
+        sql: `SELECT student_name, essay_text FROM submission_results
+              WHERE assignment_id = ? AND id != ? AND essay_text IS NOT NULL`,
+        args: [assignment.id, submissionId]
       });
 
       for (const row of existingSubs.rows) {
@@ -167,49 +201,52 @@ Respond ONLY with valid JSON matching the schema.`;
       let isPossibleDuplicate = false;
       if (clientIp && clientIp !== 'unknown') {
         const dupCheck = await db.execute({
-          sql: `SELECT id FROM submissions 
-                WHERE assignment_id = ? 
-                  AND ip_address = ? 
-                  AND created_at >= datetime('now', '-10 minutes') 
+          sql: `SELECT id FROM submissions
+                WHERE assignment_id = ? AND id != ?
+                  AND ip_address = ?
+                  AND submitted_at >= datetime('now', '-10 minutes')
                 LIMIT 1`,
-          args: [assignment.id, clientIp]
+          args: [assignment.id, submissionId, clientIp]
         });
         isPossibleDuplicate = dupCheck.rows && dupCheck.rows.length > 0;
       }
 
       const finalName = studentNameInput || parsedFeedback.student_name || 'Student';
       const teacherName = assignment.teacher_name || 'Teacher';
+      const scoreDisplay = parsedFeedback.total_score || '—';
 
-      await db.execute({
-        sql: `INSERT INTO submissions 
-              (assignment_id, student_name, teacher_name, device_id, ip_address, possible_duplicate, essay_text, page_count, total_score, category_breakdown, mistakes, weaknesses, similarity_score, similarity_details, ai_score, ai_details, web_score)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        args: [
-          assignment.id,
-          finalName,
-          teacherName,
-          deviceIdInput || null,
-          clientIp || null,
-          isPossibleDuplicate ? 1 : 0,
-          parsedFeedback.extracted_essay || '',
-          files.length,
-          parsedFeedback.total_score || '—',
-          parsedFeedback.category_breakdown || '—',
-          parsedFeedback.mistakes || '—',
-          parsedFeedback.weaknesses || '—',
-          highestSimilarity,
-          similarityDetails,
-          parsedFeedback.ai_probability_score || 0,
-          parsedFeedback.ai_detection_notes || 'Clean',
-          parsedFeedback.web_similarity_score || 0
-        ]
+      const run = await db.execute({
+        sql: `INSERT INTO ai_runs (org_id, submission_id, model, prompt_version, prompt, response, input_tokens, output_tokens, latency_ms)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [orgId, submissionId, aiResult.model, ESSAY_PROMPT_VERSION, promptText, aiResult.text,
+          aiResult.inputTokens, aiResult.outputTokens, aiResult.latencyMs]
       });
+
+      await db.batch([
+        {
+          sql: `UPDATE submissions SET content_text = ?, possible_duplicate = ?, similarity_score = ?, similarity_details = ?,
+                status = 'graded' WHERE id = ?`,
+          args: [parsedFeedback.extracted_essay || '', isPossibleDuplicate ? 1 : 0, highestSimilarity, similarityDetails, submissionId]
+        },
+        {
+          sql: `INSERT INTO gradings (org_id, submission_id, ai_run_id, total_score, score_display, breakdown_text, mistakes, weaknesses, flags)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [orgId, submissionId, Number(run.lastInsertRowid), parseAwardedScore(scoreDisplay), scoreDisplay,
+            parsedFeedback.category_breakdown || '—', parsedFeedback.mistakes || '—', parsedFeedback.weaknesses || '—',
+            JSON.stringify({
+              ai_score: parsedFeedback.ai_probability_score || 0,
+              ai_details: parsedFeedback.ai_detection_notes || 'Clean',
+              web_score: parsedFeedback.web_similarity_score || 0
+            })]
+        },
+        { sql: "INSERT INTO usage_events (org_id, kind, quantity) VALUES (?, 'grading', 1)", args: [orgId] }
+      ], 'write');
 
       try {
         await db.execute({
-          sql: `INSERT INTO submission_logs (student_name, assignment_code, assignment_title, teacher_name, submitted_at)
-                VALUES (?, ?, ?, ?, datetime('now'))`,
-          args: [finalName, assignment.code, assignment.title, teacherName || 'Teacher']
+          sql: `INSERT INTO submission_logs (org_id, student_name, assignment_code, assignment_title, teacher_name, submitted_at)
+                VALUES (?, ?, ?, ?, ?, datetime('now'))`,
+          args: [orgId, finalName, assignment.code, assignment.title, teacherName]
         });
       } catch (logErr) {
         console.error('Audit log notice:', logErr.message);
@@ -223,6 +260,9 @@ Respond ONLY with valid JSON matching the schema.`;
       });
     } catch (err) {
       console.error('Student Upload Error:', err);
+      if (submissionId) {
+        await db.execute({ sql: "DELETE FROM submissions WHERE id = ? AND status = 'grading'", args: [submissionId] }).catch(() => {});
+      }
       return res.status(500).json({ error: err.message || 'Error processing submission.' });
     }
   }
@@ -233,6 +273,7 @@ app.post(
   '/api/mark-batch',
   authenticateToken,
   requireApprovedUser,
+  ...staffOnly,
   upload.fields([
     { name: 'scheme', maxCount: 20 },
     { name: 'essays', maxCount: 60 }
