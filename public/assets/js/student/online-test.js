@@ -240,6 +240,10 @@ async function loadOnlineTest() {
     const data = await res.json().catch(() => ({}));
 
     if (!res.ok || !data.success || !data.test) {
+      if (StudentClassGate.isGateResponse(data)) {
+        StudentClassGate.show(data);
+        return;
+      }
       if (res.status === 403 || data.error === 'deadline_passed') {
         showClosedScreen('deadline', { deadline: data.deadline });
         return;
@@ -248,6 +252,8 @@ async function loadOnlineTest() {
       return;
     }
 
+    // Name comes from the student account; no identity bar here so the exam layout is untouched
+    StudentClassGate.applyViewer(data.viewer, ['splash-student-name', 'student-name-input'], { showBar: false });
     testData = data.test;
     window.examData = testData;
 

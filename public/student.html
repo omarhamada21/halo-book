@@ -18,9 +18,16 @@
   .link-btn { background: none; border: none; color: inherit; text-decoration: underline; cursor: pointer; padding: 0; font: inherit; }
   section { margin-top: 18px; }
   .hidden { display: none; }
+  .section-title { font-size: 18px; margin: 0 0 8px; }
+  a.tag { text-decoration: none; color: inherit; }
+  .tag-open { background: #1D3A66; color: #fff !important; font-weight: 600; }
+  .tag-done { background: #DCFCE7; color: #065F46; }
+  .tag-closed { background: #FEE2E2; color: #991B1B; }
+  .tag-wait { background: #FEF3C7; color: #92400E; }
 </style>
+<link rel="stylesheet" href="/assets/css/theme.css">
 </head>
-<body>
+<body class="page-student">
 <div class="auth-box">
   <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px;">
     <img src="/mimir.jpg" alt="Mimir" style="width: 38px; height: 38px; border-radius: 50%; object-fit: cover; object-position: top center;">
@@ -69,12 +76,32 @@
       <div id="join-msg" class="msg"></div>
     </section>
 
+    <div id="load-error" class="msg error"></div>
+
     <section>
-      <h2 style="font-size: 18px;">Assignments</h2>
-      <div id="assignments-list"></div>
+      <h2 class="section-title">📝 Assignments</h2>
+      <div id="assignments-list"><p class="item-sub">Loading...</p></div>
     </section>
+
+    <section>
+      <h2 class="section-title">🎧 Listening tests</h2>
+      <div id="mcq-list"><p class="item-sub">Loading...</p></div>
+    </section>
+
+    <section>
+      <h2 class="section-title">🧪 Online tests</h2>
+      <div id="online-list"><p class="item-sub">Loading...</p></div>
+    </section>
+  </div>
+
+  <!-- Server unreachable (never shown as "signed out") -->
+  <div id="offline" class="hidden">
+    <h1>Can't reach the server</h1>
+    <p class="item-sub">We couldn't load your account right now. This is usually a short network problem.</p>
+    <button type="button" class="submit-btn" onclick="window.location.reload()">Try again</button>
   </div>
 </div>
 <script src="/assets/js/student/student-home.js"></script>
+<script src="/assets/js/shared/motion.js"></script>
 </body>
 </html>

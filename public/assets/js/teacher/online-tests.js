@@ -1146,7 +1146,8 @@ async function publishOnlineTest(testId) {
   try {
     const res = await apiFetch(`/api/online-tests/${testId}/publish`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' }
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ classId: selectedClassId('ot-class-select') })
     });
     const data = await res.json();
 
@@ -1292,6 +1293,7 @@ function renderSubmissionsTable(attempts, testId) {
       <tr style="border-bottom: 1px solid var(--border);">
         <td style="padding: 12px 14px; font-weight: 600; color: var(--ink);">
           ${escapeHtml(att.student_name)}
+          ${studentIdentityBadge(att) ? `<div style="margin-top: 3px;">${studentIdentityBadge(att)}</div>` : ''}
           ${duplicateWarning}
           ${proctorBadge}
         </td>
@@ -2095,7 +2097,7 @@ async function printOnlineTestReport(testId, attemptId, reportType) {
       <!-- Candidate & Test Details Card -->
       <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:12px 16px; margin-bottom:18px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; font-size:12.5px;">
         <div>
-          <div><b>Candidate Name:</b> ${escapeHtml(attempt.student_name)}</div>
+          <div><b>Candidate Name:</b> ${escapeHtml(attempt.student_name)} ${studentIdentityBadge(attempt)}</div>
           <div><b>Test Title:</b> ${escapeHtml(testTitle)}</div>
         </div>
         <div>

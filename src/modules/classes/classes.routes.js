@@ -167,6 +167,7 @@ app.post('/api/classes/:classId/students', ...staff, async (req, res) => {
     res.json({ success: true, studentId });
   } catch (err) {
     if (isUniqueViolation(err)) return res.status(400).json({ success: false, error: 'That username is already taken.' });
+    console.error('Create student account error:', err.message, err.cause ? `(${err.cause.code || err.cause.message})` : '');
     res.status(500).json({ success: false, error: 'Failed to create student account.' });
   }
 });
@@ -197,6 +198,7 @@ app.post('/api/public/students/register', rateLimit({ windowMs: 15 * 60 * 1000, 
     res.json({ success: true, pendingApproval: Number(cls.requires_approval) === 1 });
   } catch (err) {
     if (isUniqueViolation(err)) return res.status(400).json({ success: false, error: 'That username is already taken.' });
+    console.error('Student self-registration error:', err.message, err.cause ? `(${err.cause.code || err.cause.message})` : '');
     res.status(500).json({ success: false, error: 'Failed to register.' });
   }
 });
@@ -234,25 +236,60 @@ app.post('/api/student/classes/join', authenticateToken, async (req, res) => {
 app.get('/api/student/assignments', authenticateToken, async (req, res) => {
   try {
     if (req.user.role !== 'student') return res.status(403).json({ success: false, error: 'Student accounts only.' });
+    const sid = req.user.id;
 
     const classes = await db.execute({
-      sql: `SELECT c.id, c.name, c.subject, e.status
-            FROM enrollments e JOIN classes c ON c.id = e.class_id
+      sql: `SELECT c.id, c.name, c.subject, e.status, t.full_name AS teacher_name
+            FROM enrollments e
+            JOIN classes c ON c.id = e.class_id
+            LEFT JOIN users t ON t.id = c.teacher_id
             WHERE e.student_id = ? AND e.status != 'removed' AND c.archived_at IS NULL
             ORDER BY c.name`,
-      args: [req.user.id]
+      args: [sid]
     });
+
+    // Only work from classes the student is ACTIVE in (pending students see nothing yet)
     const assignments = await db.execute({
-      sql: `SELECT a.code, a.title, a.group_title, a.due_at, a.class_id,
+      sql: `SELECT a.code, a.bundle_code, a.title, a.group_title, a.due_at, a.class_id, c.name AS class_name,
                    EXISTS (SELECT 1 FROM submissions s WHERE s.assignment_id = a.id AND s.student_id = ?) AS submitted
             FROM assignments a
+            JOIN classes c ON c.id = a.class_id AND c.archived_at IS NULL
             JOIN enrollments e ON e.class_id = a.class_id AND e.student_id = ? AND e.status = 'active'
-            ORDER BY a.due_at IS NULL, a.due_at, a.id DESC`,
-      args: [req.user.id, req.user.id]
+            ORDER BY a.due_at IS NULL, a.due_at, a.id`,
+      args: [sid, sid]
     });
-    res.json({ success: true, classes: classes.rows, assignments: assignments.rows });
+    const mcqTests = await db.execute({
+      sql: `SELECT t.code, t.title, t.deadline AS due_at, t.class_id, c.name AS class_name,
+                   (SELECT score FROM mcq_attempts m WHERE m.test_id = t.id AND m.student_id = ? ORDER BY m.id DESC LIMIT 1) AS score,
+                   EXISTS (SELECT 1 FROM mcq_attempts m WHERE m.test_id = t.id AND m.student_id = ?) AS submitted
+            FROM mcq_tests t
+            JOIN classes c ON c.id = t.class_id AND c.archived_at IS NULL
+            JOIN enrollments e ON e.class_id = t.class_id AND e.student_id = ? AND e.status = 'active'
+            WHERE t.status = 'published'
+            ORDER BY t.deadline IS NULL, t.deadline, t.id DESC`,
+      args: [sid, sid, sid]
+    });
+    const onlineTests = await db.execute({
+      sql: `SELECT t.code, t.title, t.deadline AS due_at, t.class_id, c.name AS class_name,
+                   EXISTS (SELECT 1 FROM online_test_attempts o WHERE o.test_id = t.id AND o.student_id = ?) AS submitted
+            FROM online_tests t
+            JOIN classes c ON c.id = t.class_id AND c.archived_at IS NULL
+            JOIN enrollments e ON e.class_id = t.class_id AND e.student_id = ? AND e.status = 'active'
+            WHERE t.status = 'published'
+            ORDER BY t.deadline IS NULL, t.deadline, t.id DESC`,
+      args: [sid, sid]
+    });
+
+    res.json({
+      success: true,
+      classes: classes.rows,
+      assignments: assignments.rows,
+      mcqTests: mcqTests.rows,
+      onlineTests: onlineTests.rows
+    });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to load assignments.' });
+    console.error('Student work list error:', err.message, err.cause ? `(${err.cause.code || err.cause.message})` : '');
+    res.status(500).json({ success: false, error: 'Failed to load your classes and work.' });
   }
 });
 }

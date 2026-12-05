@@ -67,9 +67,21 @@ async function authenticateToken(req, res, next) {
     req.user = user;
     next();
   } catch (err) {
-    if (isApi) return res.status(403).json({ success: false, error: 'Session expired. Please log in again.' });
-    return res.redirect('/login.html');
+    // Only a bad/expired token means the session is over. Anything else (e.g. the database
+    // being briefly unreachable) must not log the user out.
+    if (isTokenError(err)) {
+      res.clearCookie('halo_token');
+      if (isApi) return res.status(401).json({ success: false, error: 'Session expired. Please log in again.' });
+      return res.redirect('/login.html');
+    }
+    console.error('Auth check failed (not a token problem):', err.message, err.cause ? `(${err.cause.code || err.cause.message})` : '');
+    if (isApi) return res.status(503).json({ success: false, error: 'Server temporarily unavailable. Please try again.' });
+    return res.status(503).send('The server could not reach the database. Please refresh the page in a moment.');
   }
+}
+
+function isTokenError(err) {
+  return err && ['JsonWebTokenError', 'TokenExpiredError', 'NotBeforeError'].includes(err.name);
 }
 
 // For public routes: identifies a logged-in user when there is one, never rejects.

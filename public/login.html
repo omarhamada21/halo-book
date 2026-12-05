@@ -12,9 +12,31 @@
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 
 <link rel="stylesheet" href="/assets/css/login.css">
+<link rel="stylesheet" href="/assets/css/theme.css">
 </head>
-<body>
+<body class="page-login">
 
+<div class="auth-shell">
+<aside class="auth-hero" aria-hidden="true">
+  <span class="orb orb-1"></span>
+  <span class="orb orb-2"></span>
+  <div class="hero-brand">
+    <img src="/mimir.jpg" alt="">
+    <span>Mimir Marking</span>
+  </div>
+  <div class="hero-copy">
+    <h2>Mark smarter.<br>Teach <em>deeper.</em></h2>
+    <p>AI-assisted marking, live class portals and secure online exams, all in one calm workspace for teachers and students.</p>
+    <ul class="hero-features">
+      <li><span class="ico">⚡</span> Instant, rubric-aligned feedback on every essay</li>
+      <li><span class="ico">👥</span> Classes, join codes and student accounts</li>
+      <li><span class="ico">🛡️</span> Proctored listening and online tests</li>
+    </ul>
+  </div>
+  <div class="hero-foot">© 2026 EduPlanet Educational Services</div>
+</aside>
+
+<main class="auth-panel">
 <div class="auth-box">
   <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px;">
     <img src="/mimir.jpg" alt="Mimir" style="width: 38px; height: 38px; border-radius: 50%; border: 2px solid var(--pen); object-fit: cover; object-position: top center;">
@@ -86,7 +108,10 @@
     <a style="font-size:13px; color:var(--pen); cursor:pointer; font-weight:600;" onclick="switchMode('login')">← Back to Sign In</a>
   </div>
 </div>
+</main>
+</div>
 
 <script src="/assets/js/teacher/login.js"></script>
+<script src="/assets/js/shared/motion.js"></script>
 </body>
 </html>

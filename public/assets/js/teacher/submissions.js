@@ -324,7 +324,7 @@ function renderCardsAndSummaryTable(dataList, modePrefix = 'portal') {
       <td class="summary-col-name">
         <div style="display: flex; justify-content: space-between; align-items: flex-start;">
           <div>
-            <b contenteditable="true" class="editable-field" data-idx="${idx}" data-field="name" data-mode="${modePrefix}">${displayName}</b><br>
+            <b contenteditable="true" class="editable-field" data-idx="${idx}" data-field="name" data-mode="${modePrefix}">${escapeHtml(displayName)}</b> ${studentIdentityBadge(r)}<br>
             <div class="integrity-pills no-print">${peerPill} ${aiPill} ${webPill} ${dupPill}</div>
           </div>
           ${modePrefix === 'portal' && r.id ? `
@@ -354,7 +354,7 @@ function renderCardsAndSummaryTable(dataList, modePrefix = 'portal') {
       <div class="result-head" data-idx="${idx}" data-mode="${modePrefix}">
         <div class="badge card-score-badge" id="${modePrefix}-badge-${idx}">${totalScoreVal.split('/')[0]}</div>
         <div class="result-name" id="${modePrefix}-card-name-${idx}">
-          ${displayName} 
+          ${escapeHtml(displayName)} ${studentIdentityBadge(r)}
           <span style="font-size:12px; font-weight:normal; color:var(--ink-soft);">(${r.pageCount || 1} page${r.pageCount > 1 ? 's' : ''})</span>
           <div class="integrity-pills" style="margin-top: 3px;">${peerPill} ${aiPill} ${dupPill}</div>
         </div>
@@ -1410,6 +1410,7 @@ function renderMcqAttemptsTable(attempts, questions) {
         <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
           <div>
             <b style="font-size: 14.5px; color: var(--ink);">${displayName}</b>
+            ${studentIdentityBadge(att) ? `<div style="margin-top: 2px;">${studentIdentityBadge(att)}</div>` : ''}
             ${isListeningTest ? `<div style="margin-top: 2px;"><span class="pill-badge pill-purple" style="font-size: 10px;">🎧 Listening</span></div>` : ''}
             <div style="margin-top: 3px; font-size: 11.5px; color: var(--ink-soft); font-family: 'IBM Plex Mono', monospace;">
               🕒 ${formattedDate}

@@ -254,6 +254,9 @@ async function createAssignmentLink() {
   if (deadlineIso) formData.append('deadline', deadlineIso);
   if (groupTitle) formData.append('groupTitle', groupTitle);
 
+  const classSelect = document.getElementById('portal-class-select');
+  if (classSelect && classSelect.value) formData.append('classId', classSelect.value);
+
   for (let i = 0; i < taskDefinitions.length; i++) {
     const titleInput = document.getElementById(`task-title-${i}`);
     const notesInput = document.getElementById(`task-scheme-text-${i}`);
@@ -1483,7 +1486,9 @@ async function publishMcqTest() {
 
   try {
     const res = await apiFetch(`/api/mcq/${currentMcqTestId}/publish`, {
-      method: 'POST'
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ classId: selectedClassId('mcq-class-select') })
     });
 
     const data = await res.json();

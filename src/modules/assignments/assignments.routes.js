@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { db } from '../../db/client.js';
 import { deleteAssignmentsCascade, deleteSubmissionsCascade } from '../../db/cascade.js';
+import { checkClassAccess, studentIdentityColumns, viewerInfo } from '../../lib/classAccess.js';
 import { isInvalidOrCollidedDeviceId } from '../../lib/deviceId.js';
 import { isImage, isPdf } from '../../lib/fileTypes.js';
 import { parseAwardedScore } from '../../lib/score.js';
@@ -217,7 +218,7 @@ app.get('/api/public/bundle/:bundleCode', async (req, res) => {
   try {
     const { bundleCode } = req.params;
     const result = await db.execute({
-      sql: `SELECT a.id, a.code, a.bundle_code, a.group_title, a.title, a.due_at, u.full_name as teacher_name
+      sql: `SELECT a.id, a.org_id, a.class_id, a.code, a.bundle_code, a.group_title, a.title, a.due_at, u.full_name as teacher_name
             FROM assignments a
             JOIN users u ON a.created_by = u.id
             WHERE a.bundle_code = ? OR a.code = ?
@@ -230,6 +231,8 @@ app.get('/api/public/bundle/:bundleCode', async (req, res) => {
     }
 
     const first = result.rows[0];
+    const access = await checkClassAccess(req, { orgId: Number(first.org_id), classId: first.class_id });
+    if (!access.ok) return res.status(access.status).json(access.body);
     let isPastDeadline = false;
     if (first.due_at) {
       const ddl = new Date(first.due_at).getTime();
@@ -242,6 +245,7 @@ app.get('/api/public/bundle/:bundleCode', async (req, res) => {
       groupTitle: first.group_title || first.title,
       deadline: first.due_at,
       isPastDeadline,
+      viewer: viewerInfo(access),
       tasks: result.rows.map(r => ({ code: r.code, title: r.title }))
     });
   } catch (err) {
@@ -270,9 +274,10 @@ app.get('/api/assignments/:code/submissions', ...staff, async (req, res) => {
     if (!assignment) return res.status(404).json({ error: 'Assignment not found.' });
 
     const subsResult = await db.execute({
-      sql: `SELECT id, student_name as name, student_name, teacher_name, device_id, page_count as pageCount, total_score,
+      sql: `SELECT id, student_id, student_name as name, student_name, teacher_name, device_id, page_count as pageCount, total_score,
             category_breakdown, mistakes, weaknesses, similarity_score, similarity_details, ai_score, ai_details, web_score,
-            possible_duplicate, ip_address, created_at, status
+            possible_duplicate, ip_address, created_at, status,
+            ${studentIdentityColumns('submission_results.student_id', 'submission_results.org_id', '(SELECT class_id FROM assignments WHERE id = submission_results.assignment_id)')}
             FROM submission_results WHERE assignment_id = ? AND org_id = ? ORDER BY id ASC`,
       args: [assignment.id, req.ctx.orgId]
     });
@@ -289,7 +294,7 @@ app.get('/api/assignments/:code/submissions', ...staff, async (req, res) => {
 
       if (bundleTasks.length > 1) {
         const bundleSubsResult = await db.execute({
-          sql: `SELECT s.id, s.assignment_id, s.student_name, s.device_id
+          sql: `SELECT s.id, s.assignment_id, s.student_id, s.student_name, s.device_id
                 FROM submission_results s
                 JOIN assignments a ON s.assignment_id = a.id
                 WHERE a.bundle_code = ? AND a.org_id = ?`,
@@ -302,7 +307,12 @@ app.get('/api/assignments/:code/submissions', ...staff, async (req, res) => {
           const studentNameClean = (sub.student_name || '').trim().toLowerCase();
 
           let submittedTaskIds = new Set();
-          if (devId && !isInvalidOrCollidedDeviceId(devId)) {
+          if (sub.student_id) {
+            // Signed-in student: their account is the identity
+            allBundleSubs
+              .filter(s => Number(s.student_id) === Number(sub.student_id))
+              .forEach(s => submittedTaskIds.add(s.assignment_id));
+          } else if (devId && !isInvalidOrCollidedDeviceId(devId)) {
             // Match on device_id first (handles typos, device-based tracking)
             allBundleSubs
               .filter(s => s.device_id && s.device_id.trim() === devId)
@@ -509,14 +519,24 @@ app.get('/api/public/assignment/:code/status', async (req, res) => {
       return res.status(400).json({ error: 'Assignment code is required.' });
     }
 
+    const assignResult = await db.execute({ sql: 'SELECT id, org_id, class_id FROM assignments WHERE code = ?', args: [code] });
+    if (!assignResult.rows.length) {
+      return res.status(404).json({ error: 'Assignment not found.' });
+    }
+
+    // A signed-in student is checked by account, not by device
+    const access = await checkClassAccess(req, { orgId: Number(assignResult.rows[0].org_id), classId: assignResult.rows[0].class_id });
+    if (access.ok && access.student) {
+      const mine = await db.execute({
+        sql: 'SELECT id FROM submissions WHERE assignment_id = ? AND student_id = ? LIMIT 1',
+        args: [assignResult.rows[0].id, access.student.id]
+      });
+      return res.json({ success: true, hasSubmitted: mine.rows.length > 0 });
+    }
+
     // A blank, missing, short (< 35 chars), un-hyphenated, or legacy-collided deviceId must never match a lock
     if (isInvalidOrCollidedDeviceId(deviceId)) {
       return res.json({ success: true, hasSubmitted: false });
-    }
-
-    const assignResult = await db.execute({ sql: 'SELECT id FROM assignments WHERE code = ?', args: [code] });
-    if (!assignResult.rows.length) {
-      return res.status(404).json({ error: 'Assignment not found.' });
     }
 
     const subCheck = await db.execute({

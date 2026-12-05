@@ -14,9 +14,10 @@
     rel="stylesheet">
 
   <link rel="stylesheet" href="/assets/css/teacher-console.css">
+  <link rel="stylesheet" href="/assets/css/theme.css">
 </head>
 
-<body>
+<body class="page-console">
   <div class="wrap">
     <div class="top-nav">
       <div class="brand-group">
@@ -53,6 +54,7 @@
       <button class="mode-btn" id="btn-mode-mcq" onclick="switchMode('mcq')">🎧 Listening / MCQ Tests</button>
       <button class="mode-btn tab-btn" id="btn-mode-online-tests" data-tab="online-tests-tab"
         onclick="switchMode('online-tests')">📝 Online Tests</button>
+      <button class="mode-btn" id="btn-mode-classes" onclick="switchMode('classes')">👥 Classes & Students</button>
     </div>
 
     <div id="portal-section">
@@ -69,6 +71,13 @@
             (Shown in your dropdown list)</label>
           <input type="text" id="bundle-group-title-input" placeholder="e.g. Unit 2 Homework Package"
             style="width: 100%; padding: 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 14px; margin-bottom: 14px;" />
+
+          <label for="portal-class-select" style="display:block; font-size: 13px; font-weight: 600; margin-bottom: 6px;">Class
+            (optional: enrolled students will also see it on their student page)</label>
+          <select id="portal-class-select" class="class-picker"
+            style="width: 100%; padding: 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 14px; margin-bottom: 14px; background: #fff;">
+            <option value="">No class (share link only)</option>
+          </select>
 
           <label style="display:block; font-size: 13px; font-weight: 600; margin-bottom: 6px;">Submission Deadline
             (12-Hour AM/PM — Cairo Time)</label>
@@ -398,7 +407,11 @@
             <p class="step-desc" style="margin: 4px 0 0 0;">Review generated questions, adjust correct choices, edit
               prompts or marks, and publish the live student link.</p>
           </div>
-          <div style="display: flex; gap: 8px;">
+          <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+            <select id="mcq-class-select" class="class-picker class-picker-inline"
+              title="Class: enrolled students see this test on their student page and only they can take it">
+              <option value="">No class (share link only)</option>
+            </select>
             <button type="button" class="ghost" onclick="resetMcqCreationForm()">↩ Create Another Test</button>
             <button type="button" class="primary" id="mcq-publish-btn" onclick="publishMcqTest()">🚀 Publish Test
               Link</button>
@@ -441,6 +454,128 @@
           <button type="button" class="primary" id="mcq-publish-btn-bottom" onclick="publishMcqTest()">
             🚀 Publish Test Link
           </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Classes & Students Tab -->
+    <div id="classes-section" style="display: none;">
+      <div class="step">
+        <div class="step-head">
+          <div class="step-num">1</div>
+          <h2 class="step-title">Create a Class</h2>
+        </div>
+        <p class="step-desc">Each class gets a join code. Share the student link so students can register themselves,
+          or create their accounts for them below.</p>
+
+        <div class="cls-body">
+          <div class="cls-form-row">
+            <div class="cls-field">
+              <label for="class-name-input">Class name</label>
+              <input type="text" id="class-name-input" class="cls-input" maxlength="100"
+                placeholder="e.g. Grade 10 - Section A">
+            </div>
+            <div class="cls-field">
+              <label for="class-subject-input">Subject (optional)</label>
+              <input type="text" id="class-subject-input" class="cls-input" maxlength="100" placeholder="e.g. English">
+            </div>
+          </div>
+          <label class="cls-check">
+            <input type="checkbox" id="class-approval-input" checked>
+            Students who join with the code need my approval
+          </label>
+        </div>
+        <button class="primary" id="class-create-btn" onclick="createClass()">➕ Create Class</button>
+      </div>
+
+      <div class="step">
+        <div class="step-head">
+          <div class="step-num">2</div>
+          <h2 class="step-title">Your Classes</h2>
+        </div>
+        <div class="cls-body" id="classes-list">
+          <p class="cls-empty">Loading classes...</p>
+        </div>
+      </div>
+
+      <div class="step" id="class-detail-card" style="display: none;">
+        <div class="cls-detail-head">
+          <div>
+            <div class="cls-eyebrow">Managing class</div>
+            <h2 class="step-title" id="class-detail-name"></h2>
+            <div class="cls-sub" id="class-detail-subject"></div>
+          </div>
+          <div class="cls-actions">
+            <button type="button" class="ghost" onclick="closeClassDetail()">Close</button>
+            <button type="button" class="ghost ghost-danger" onclick="archiveActiveClass()">Archive class</button>
+          </div>
+        </div>
+
+        <div class="link-box">
+          <div>
+            <div class="cls-link-label">Join code: <span class="cls-code" id="class-detail-code"></span></div>
+            <div class="link-text" id="class-detail-link"></div>
+          </div>
+          <button type="button" class="ghost" onclick="copyActiveClassLink()">📋 Copy student link</button>
+        </div>
+
+        <div id="class-pending-wrap" style="display: none;">
+          <h3 class="cls-h3">⏳ Waiting for approval</h3>
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>Student</th>
+                <th>Username</th>
+                <th style="width: 170px;">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="class-pending-list"></tbody>
+          </table>
+        </div>
+
+        <h3 class="cls-h3">✅ Students in this class (<span id="class-active-count">0</span>)</h3>
+        <table class="admin-table">
+          <thead>
+            <tr>
+              <th>Student</th>
+              <th>Username</th>
+              <th>Joined</th>
+              <th style="width: 90px;">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="class-active-list"></tbody>
+        </table>
+
+        <h3 class="cls-h3">➕ Create a student account</h3>
+        <p class="cls-sub" style="margin-bottom: 10px;">For students without an email. They sign in on the login page
+          with this username and password, and are added to this class right away.</p>
+        <div class="cls-form-row">
+          <div class="cls-field">
+            <label for="student-fullname-input">Full name</label>
+            <input type="text" id="student-fullname-input" class="cls-input" maxlength="100"
+              placeholder="e.g. Sara Ahmed">
+          </div>
+          <div class="cls-field">
+            <label for="student-username-input">Username</label>
+            <input type="text" id="student-username-input" class="cls-input" maxlength="32"
+              placeholder="e.g. sara.ahmed" autocomplete="off">
+          </div>
+          <div class="cls-field">
+            <label for="student-password-input">Password</label>
+            <div style="display: flex; gap: 6px;">
+              <input type="text" id="student-password-input" class="cls-input cls-mono" autocomplete="off"
+                placeholder="Min 8, Aa1!">
+              <button type="button" class="ghost" onclick="fillGeneratedStudentPassword()">Generate</button>
+            </div>
+          </div>
+        </div>
+        <button type="button" class="primary" id="student-create-btn" style="margin-left: 0;"
+          onclick="createStudentForActiveClass()">Create student account</button>
+
+        <div class="cls-credentials" id="student-credentials-box" style="display: none;">
+          <div class="cls-link-label">Account created. Give these details to the student:</div>
+          <div class="cls-mono" id="student-credentials-text"></div>
+          <button type="button" class="ghost" onclick="copyStudentCredentials()">📋 Copy details</button>
         </div>
       </div>
     </div>
@@ -496,6 +631,10 @@
             <span id="ot-autosave-indicator"
               style="font-size: 12px; font-family: 'IBM Plex Mono', monospace; color: #059669; opacity: 0.8; transition: opacity 0.3s;">Autosaved
               ✓</span>
+            <select id="ot-class-select" class="class-picker class-picker-inline"
+              title="Class: enrolled students see this test on their student page and only they can take it">
+              <option value="">No class (share link only)</option>
+            </select>
             <div id="ot-publish-btn-wrapper" style="position: relative; display: inline-block;">
               <button type="button" class="primary" id="btn-publish-online-test" onclick="handleOnlineTestPublishBtnClick(event)"
                 style="padding: 8px 18px; font-size: 13.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; cursor: pointer;">
@@ -1146,6 +1285,8 @@
   <script src="/assets/js/teacher/submissions.js"></script>
   <script src="/assets/js/teacher/admin.js"></script>
   <script src="/assets/js/teacher/online-tests.js"></script>
+  <script src="/assets/js/teacher/classes.js"></script>
+  <script src="/assets/js/shared/motion.js"></script>
 </body>
 
 </html>

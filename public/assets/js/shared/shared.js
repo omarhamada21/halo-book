@@ -57,6 +57,13 @@ function escapeHtml(str) {
     .replace(/'/g, '&#039;');
 }
 
+// For work submitted from a student account: "👤 username · Class" (empty for guests)
+function studentIdentityBadge(row) {
+  if (!row || !row.student_username) return '';
+  const cls = row.student_class ? ` · ${escapeHtml(row.student_class)}` : '';
+  return `<span class="pill-badge pill-green" title="Submitted from a student account">👤 ${escapeHtml(row.student_username)}${cls}</span>`;
+}
+
 function showToast(message) {
   const toast = document.getElementById('custom-toast');
   const text = document.getElementById('custom-toast-text');
@@ -151,9 +158,34 @@ function getIntegrityPill(label, score) {
 }
 
 // Authentication Check & Initialization
-fetch('/api/auth/me')
-  .then(res => res.json())
+// Only a real auth failure (401/403) sends the user to the login page; a server/network
+// hiccup retries instead of logging them out.
+var AUTH_RETRY_DELAYS_MS = [1500, 3000, 6000, 10000];
+
+function loadSession(attempt = 0) {
+  return fetch('/api/auth/me')
+    .then(async (res) => {
+      if (res.status === 401 || res.status === 403) return { authFailed: true };
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.error || `Server error ${res.status}`);
+      return data;
+    })
+    .catch((err) => {
+      if (attempt >= AUTH_RETRY_DELAYS_MS.length) {
+        showToast('Could not reach the server. Please refresh the page.');
+        throw err;
+      }
+      return new Promise(resolve => setTimeout(resolve, AUTH_RETRY_DELAYS_MS[attempt]))
+        .then(() => loadSession(attempt + 1));
+    });
+}
+
+loadSession()
   .then(data => {
+    if (data.authFailed) {
+      window.location.replace('/login.html');
+      return;
+    }
     if (data.success && data.user) {
       if (data.user.role === 'student') {
         window.location.replace('/student.html');
@@ -180,11 +212,10 @@ fetch('/api/auth/me')
       if (typeof renderTaskDefinitions === 'function') renderTaskDefinitions();
       if (typeof loadTeacherAssignments === 'function') loadTeacherAssignments();
       if (typeof loadTeacherMcqTests === 'function') loadTeacherMcqTests();
-    } else {
-      window.location.replace('/login.html');
+      if (typeof loadTeacherClasses === 'function') loadTeacherClasses();
     }
   })
-  .catch(() => { window.location.replace('/login.html'); });
+  .catch((err) => { console.error('Session load failed:', err.message); });
 
 function logout() {
   fetch('/api/auth/logout', { method: 'POST' }).then(() => window.location.replace('/login.html'));

@@ -84,10 +84,15 @@
       const d = await res.json().catch(() => ({}));
 
       if (!res.ok || !d.success) {
+        if (StudentClassGate.isGateResponse(d)) {
+          StudentClassGate.show(d);
+          return;
+        }
         showAssignmentClosedState('invalid');
         return;
       }
 
+      StudentClassGate.applyViewer(d.viewer, ['student-name']);
       bundleTasks = d.tasks || [];
       document.getElementById('assign-title').textContent = bundleTasks.length > 1 
         ? `Multi-Task Homework Assignment (${bundleTasks.length} Tasks)` 

@@ -1,5 +1,11 @@
 let mode = 'login';
 
+// After sign-in, go back to the page that sent the user here (same-site paths only)
+function postLoginTarget() {
+  const next = new URLSearchParams(window.location.search).get('next') || '';
+  return /^\/(?![\/\\])/.test(next) ? next : '/index.html';
+}
+
 const authForm = document.getElementById('auth-form');
 const forgotPane = document.getElementById('forgot-pane');
 const nameGroup = document.getElementById('name-group');
@@ -132,7 +138,7 @@ window.handleGoogleCredentialResponse = async function(response) {
     if (data.success) {
       authMsg.className = 'msg success';
       authMsg.textContent = 'Google sign-in successful! Redirecting...';
-      window.location.replace('/index.html');
+      window.location.replace(postLoginTarget());
     } else {
       authMsg.className = 'msg error';
       authMsg.textContent = data.error || 'Google Sign-In failed on server.';
@@ -207,7 +213,7 @@ authForm.addEventListener('submit', async (e) => {
     if (data.success) {
       authMsg.className = 'msg success';
       authMsg.textContent = mode === 'register' ? 'Account created! Redirecting...' : 'Success! Logging in...';
-      setTimeout(() => { window.location.replace('/index.html'); }, 600);
+      setTimeout(() => { window.location.replace(postLoginTarget()); }, 600);
     } else {
       authMsg.className = 'msg error';
       authMsg.textContent = data.error || 'Authentication failed.';

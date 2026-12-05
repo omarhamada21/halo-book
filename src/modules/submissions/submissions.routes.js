@@ -4,7 +4,8 @@ import { isInvalidOrCollidedDeviceId } from '../../lib/deviceId.js';
 import { isImage, isPdf } from '../../lib/fileTypes.js';
 import { parseAwardedScore } from '../../lib/score.js';
 import { extractText, calculateTextSimilarity } from '../../lib/text.js';
-import { authenticateToken, requireApprovedUser, resolveOptionalUser } from '../../middleware/auth.js';
+import { checkClassAccess } from '../../lib/classAccess.js';
+import { authenticateToken, requireApprovedUser } from '../../middleware/auth.js';
 import { getClientIp, rateLimit } from '../../middleware/rateLimit.js';
 import { staffOnly } from '../../middleware/tenant.js';
 import { upload } from '../../middleware/uploads.js';
@@ -15,16 +16,6 @@ function isUniqueViolation(err) {
   return /UNIQUE constraint failed/i.test(String(err && err.message));
 }
 
-// A logged-in student who is an active member of the assignment's org gets the submission linked to their account
-async function resolveStudentId(req, orgId) {
-  const user = await resolveOptionalUser(req);
-  if (!user || user.role !== 'student') return null;
-  const member = await db.execute({
-    sql: "SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ? AND role = 'student' AND status = 'active'",
-    args: [orgId, user.id]
-  });
-  return member.rows.length ? user.id : null;
-}
 
 export function registerSubmissionRoutes(app) {
 
@@ -37,16 +28,12 @@ app.post(
     let submissionId = null;
     try {
       const { code } = req.params;
-      const studentNameInput = (req.body.studentName || '').trim();
+      let studentNameInput = (req.body.studentName || '').trim();
       const deviceIdInput = (req.body.deviceId || '').trim();
       const clientIp = getClientIp(req);
 
-      if (!studentNameInput) {
-        return res.status(400).json({ error: 'Please provide your full name before submitting.' });
-      }
-
       const assignResult = await db.execute({
-        sql: `SELECT a.id, a.org_id, a.code, a.title, a.due_at, u.full_name as teacher_name,
+        sql: `SELECT a.id, a.org_id, a.class_id, a.code, a.title, a.due_at, u.full_name as teacher_name,
                      m.scheme_text, m.scheme_files_json
               FROM assignments a
               JOIN users u ON a.created_by = u.id
@@ -58,6 +45,16 @@ app.post(
       const assignment = assignResult.rows[0];
       if (!assignment) return res.status(404).json({ error: 'Assignment not found.' });
       const orgId = Number(assignment.org_id);
+
+      // Class assignments: only enrolled students; their account name is what the teacher sees
+      const access = await checkClassAccess(req, { orgId, classId: assignment.class_id });
+      if (!access.ok) return res.status(access.status).json(access.body);
+      const studentId = access.student ? access.student.id : null;
+      if (access.student) studentNameInput = access.student.name;
+
+      if (!studentNameInput) {
+        return res.status(400).json({ error: 'Please provide your full name before submitting.' });
+      }
 
       if (assignment.due_at) {
         const ddlTime = new Date(assignment.due_at).getTime();
@@ -76,8 +73,8 @@ app.post(
         });
       }
 
-      const studentId = await resolveStudentId(req, orgId);
-      const deviceLock = deviceIdInput && !isInvalidOrCollidedDeviceId(deviceIdInput) ? deviceIdInput : null;
+      // Signed-in students are identified by account (one submission each), so the per-device lock is for guests only
+      const deviceLock = !studentId && deviceIdInput && !isInvalidOrCollidedDeviceId(deviceIdInput) ? deviceIdInput : null;
 
       // Inserting first claims the device/student slot atomically (unique indexes), before the slow AI call
       try {
@@ -91,7 +88,9 @@ app.post(
       } catch (err) {
         if (isUniqueViolation(err)) {
           return res.status(409).json({
-            error: 'This device has already submitted work for this assignment. Only one submission is permitted per device.'
+            error: studentId
+              ? 'You have already submitted work for this assignment.'
+              : 'This device has already submitted work for this assignment. Only one submission is permitted per device.'
           });
         }
         throw err;

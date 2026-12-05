@@ -95,6 +95,10 @@
       const d = await res.json().catch(() => ({}));
 
       if (!res.ok || !d.success || !d.test) {
+        if (StudentClassGate.isGateResponse(d)) {
+          StudentClassGate.show(d);
+          return;
+        }
         if (res.status === 403 || d.error === 'deadline_passed') {
           showMcqClosedScreen('deadline', { deadline: d.deadline });
           return;
@@ -103,6 +107,7 @@
         return;
       }
 
+      StudentClassGate.applyViewer(d.viewer, ['student-name']);
       testData = d.test;
       mcqQuestions = d.questions || [];
       maxPlaysLimit = testData.max_plays || 0;

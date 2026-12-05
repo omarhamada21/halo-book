@@ -1,10 +1,11 @@
 import { db } from '../../db/client.js';
 import { ai, callGemini } from '../../integrations/gemini.js';
 import { getMissingFilebaseEnvVars, uploadAudioToFilebase, generateSignedAudioUrl, generateSignedImageUrl, deleteStorageFiles, deleteAudioFromFilebase } from '../../integrations/storage.js';
+import { checkClassAccess, resolveClassForTeacher, studentIdentityColumns, viewerInfo } from '../../lib/classAccess.js';
 import { isInvalidOrCollidedDeviceId } from '../../lib/deviceId.js';
 import { isImage, isPdf } from '../../lib/fileTypes.js';
 import { extractText } from '../../lib/text.js';
-import { authenticateToken, requireApprovedUser, resolveOptionalUser } from '../../middleware/auth.js';
+import { authenticateToken, requireApprovedUser } from '../../middleware/auth.js';
 import { canManage, staffOnly } from '../../middleware/tenant.js';
 import { getClientIp, rateLimit } from '../../middleware/rateLimit.js';
 import { mcqUpload } from '../../middleware/uploads.js';
@@ -458,7 +459,8 @@ app.get('/api/mcq/:code/attempts', ...staff, async (req, res) => {
     }
 
     const attemptsRes = await db.execute({
-      sql: `SELECT id, student_name, device_id, ip_address, answers, score, possible_duplicate, diagnostic_feedback, submitted_at
+      sql: `SELECT id, student_id, student_name, device_id, ip_address, answers, score, possible_duplicate, diagnostic_feedback, submitted_at,
+                   ${studentIdentityColumns('mcq_attempts.student_id', 'mcq_attempts.org_id', '(SELECT class_id FROM mcq_tests WHERE id = mcq_attempts.test_id)')}
             FROM mcq_attempts
             WHERE test_id = ?
             ORDER BY submitted_at ASC, id ASC`,
@@ -1267,10 +1269,22 @@ app.post('/api/mcq/:testId/publish', ...staff, async (req, res) => {
       }
     }
 
-    await db.execute({
-      sql: "UPDATE mcq_tests SET status = 'published' WHERE id = ?",
-      args: [testId]
-    });
+    const classChoice = await resolveClassForTeacher(req, req.body ? req.body.classId : undefined);
+    if (!classChoice.ok) {
+      return res.status(404).json({ error: 'Class not found.' });
+    }
+
+    if (classChoice.unchanged) {
+      await db.execute({
+        sql: "UPDATE mcq_tests SET status = 'published' WHERE id = ?",
+        args: [testId]
+      });
+    } else {
+      await db.execute({
+        sql: "UPDATE mcq_tests SET status = 'published', class_id = ? WHERE id = ?",
+        args: [classChoice.classId, testId]
+      });
+    }
 
     const link = `${req.protocol}://${req.get('host')}/mcq-test.html?code=${test.code}`;
     return res.json({
@@ -1364,7 +1378,7 @@ app.get('/api/public/mcq/:code', async (req, res) => {
     }
 
     const testRes = await db.execute({
-      sql: `SELECT t.id, t.title, t.teacher_id, t.audio_path, t.deadline, t.status, t.code, t.max_plays, u.full_name as teacher_name
+      sql: `SELECT t.id, t.org_id, t.class_id, t.title, t.teacher_id, t.audio_path, t.deadline, t.status, t.code, t.max_plays, u.full_name as teacher_name
             FROM mcq_tests t
             LEFT JOIN users u ON t.teacher_id = u.id
             WHERE t.code = ? AND t.status = 'published'`,
@@ -1375,6 +1389,9 @@ app.get('/api/public/mcq/:code', async (req, res) => {
     if (!test) {
       return res.status(404).json({ error: 'MCQ test not found or not published.' });
     }
+
+    const access = await checkClassAccess(req, { orgId: Number(test.org_id), classId: test.class_id });
+    if (!access.ok) return res.status(access.status).json(access.body);
 
     const isPastDeadline = Boolean(test.deadline && Date.now() > new Date(test.deadline).getTime());
 
@@ -1431,6 +1448,7 @@ app.get('/api/public/mcq/:code', async (req, res) => {
         isPastDeadline,
         max_plays: test.max_plays || 0
       },
+      viewer: viewerInfo(access),
       audioUrl,
       questions
     });
@@ -1449,7 +1467,7 @@ app.get('/api/public/mcq/:code/audio-refresh', async (req, res) => {
     }
 
     const testRes = await db.execute({
-      sql: "SELECT audio_path FROM mcq_tests WHERE code = ? AND status = 'published'",
+      sql: "SELECT org_id, class_id, audio_path FROM mcq_tests WHERE code = ? AND status = 'published'",
       args: [code]
     });
 
@@ -1457,6 +1475,9 @@ app.get('/api/public/mcq/:code/audio-refresh', async (req, res) => {
     if (!test || !test.audio_path) {
       return res.status(404).json({ error: 'Audio track not found for this test.' });
     }
+
+    const access = await checkClassAccess(req, { orgId: Number(test.org_id), classId: test.class_id });
+    if (!access.ok) return res.status(access.status).json(access.body);
 
     const audioUrl = await generateSignedAudioUrl(test.audio_path);
     return res.json({ success: true, audioUrl });
@@ -1477,13 +1498,23 @@ app.get('/api/public/mcq/:code/status', async (req, res) => {
     }
 
     const testRes = await db.execute({
-      sql: "SELECT id FROM mcq_tests WHERE code = ? AND status = 'published'",
+      sql: "SELECT id, org_id, class_id FROM mcq_tests WHERE code = ? AND status = 'published'",
       args: [code]
     });
 
     const test = testRes.rows[0];
     if (!test) {
       return res.status(404).json({ error: 'Test not found.' });
+    }
+
+    // A signed-in student is checked by account, not by device
+    const access = await checkClassAccess(req, { orgId: Number(test.org_id), classId: test.class_id });
+    if (access.ok && access.student) {
+      const mine = await db.execute({
+        sql: 'SELECT id FROM mcq_attempts WHERE test_id = ? AND student_id = ? LIMIT 1',
+        args: [test.id, access.student.id]
+      });
+      return res.json({ success: true, hasSubmitted: mine.rows.length > 0 });
     }
 
     // A blank, missing, short (< 35 chars), un-hyphenated, or legacy-collided deviceId must never match a lock
@@ -1510,15 +1541,12 @@ app.post(
   async (req, res) => {
     try {
       const code = (req.params.code || '').trim();
-      const { studentName, deviceId, answers } = req.body;
+      const { deviceId, answers } = req.body;
+      let studentName = req.body.studentName;
       const clientIp = getClientIp(req);
 
-      if (!studentName || typeof studentName !== 'string' || !studentName.trim()) {
-        return res.status(400).json({ error: 'Please provide your full name before submitting.' });
-      }
-
       const testRes = await db.execute({
-        sql: `SELECT t.id, t.org_id, t.title, t.teacher_id, t.deadline, t.status, t.code, u.full_name as teacher_name
+        sql: `SELECT t.id, t.org_id, t.class_id, t.title, t.teacher_id, t.deadline, t.status, t.code, u.full_name as teacher_name
               FROM mcq_tests t
               LEFT JOIN users u ON t.teacher_id = u.id
               WHERE t.code = ? AND t.status = 'published'`,
@@ -1530,13 +1558,35 @@ app.post(
         return res.status(404).json({ error: 'MCQ test not found or submissions are closed.' });
       }
 
+      // Class tests: only enrolled students; their account name is what the teacher sees
+      const access = await checkClassAccess(req, { orgId: Number(test.org_id), classId: test.class_id });
+      if (!access.ok) return res.status(access.status).json(access.body);
+      const studentId = access.student ? access.student.id : null;
+      if (access.student) studentName = access.student.name;
+
+      if (!studentName || typeof studentName !== 'string' || !studentName.trim()) {
+        return res.status(400).json({ error: 'Please provide your full name before submitting.' });
+      }
+
+      if (studentId) {
+        const mine = await db.execute({
+          sql: 'SELECT id FROM mcq_attempts WHERE test_id = ? AND student_id = ? LIMIT 1',
+          args: [test.id, studentId]
+        });
+        if (mine.rows.length) {
+          return res.status(409).json({ error: 'You have already submitted this test.' });
+        }
+      }
+
       // Check deadline
       if (test.deadline && Date.now() > new Date(test.deadline).getTime()) {
         return res.status(403).json({ error: 'The submission deadline has passed. Submissions are closed.' });
       }
 
       const cleanDeviceId = (deviceId || '').toString().trim();
-      if (cleanDeviceId && !isInvalidOrCollidedDeviceId(cleanDeviceId)) {
+      // Signed-in students are identified by account, so the per-device lock is for guests only
+      const deviceLock = !studentId && cleanDeviceId && !isInvalidOrCollidedDeviceId(cleanDeviceId) ? cleanDeviceId : null;
+      if (deviceLock) {
         const existingDevice = await db.execute({
           sql: 'SELECT id FROM mcq_attempts WHERE test_id = ? AND device_lock = ? LIMIT 1',
           args: [test.id, cleanDeviceId]
@@ -1602,16 +1652,6 @@ app.post(
       });
       const possibleDuplicate = dupCheck.rows.length > 0 ? 1 : 0;
 
-      const optionalUser = await resolveOptionalUser(req);
-      let studentId = null;
-      if (optionalUser && optionalUser.role === 'student') {
-        const member = await db.execute({
-          sql: "SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ? AND role = 'student' AND status = 'active'",
-          args: [test.org_id, optionalUser.id]
-        });
-        if (member.rows.length) studentId = optionalUser.id;
-      }
-
       // The unique (test_id, device_lock) index closes the race between the device check above and this insert
       try {
         await db.execute({
@@ -1623,7 +1663,7 @@ app.post(
             studentId,
             studentName.trim(),
             cleanDeviceId || null,
-            cleanDeviceId && !isInvalidOrCollidedDeviceId(cleanDeviceId) ? cleanDeviceId : null,
+            deviceLock,
             clientIp,
             JSON.stringify(cleanAnswers),
             scoreString,

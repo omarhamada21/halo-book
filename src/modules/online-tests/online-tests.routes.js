@@ -7,9 +7,10 @@ import { db } from '../../db/client.js';
 import { ai } from '../../integrations/gemini.js';
 import { getMissingFilebaseEnvVars, generateSignedAudioUrl, generateSignedImageUrl, deleteStorageFiles, deleteAudioFromFilebase, uploadOnlineTestAudioToFilebase, uploadExamImageToFilebaseOrLocal } from '../../integrations/storage.js';
 import { delay } from '../../lib/delay.js';
+import { checkClassAccess, resolveClassForTeacher, studentIdentityColumns, viewerInfo } from '../../lib/classAccess.js';
 import { isInvalidOrCollidedDeviceId } from '../../lib/deviceId.js';
 import { extractImagesFromPdf } from '../../lib/pdf.js';
-import { authenticateToken, requireApprovedUser, resolveOptionalUser } from '../../middleware/auth.js';
+import { authenticateToken, requireApprovedUser } from '../../middleware/auth.js';
 import { getClientIp, rateLimit } from '../../middleware/rateLimit.js';
 import { staffOnly } from '../../middleware/tenant.js';
 import { onlineTestUpload, optionImgUpload } from '../../middleware/uploads.js';
@@ -1278,10 +1279,22 @@ app.post('/api/online-tests/:testId/publish', ...staff, async (req, res) => {
       }
     }
 
-    await db.execute({
-      sql: "UPDATE online_tests SET status = 'published' WHERE id = ?",
-      args: [testId]
-    });
+    const classChoice = await resolveClassForTeacher(req, req.body ? req.body.classId : undefined);
+    if (!classChoice.ok) {
+      return res.status(404).json({ success: false, error: 'Class not found.' });
+    }
+
+    if (classChoice.unchanged) {
+      await db.execute({
+        sql: "UPDATE online_tests SET status = 'published' WHERE id = ?",
+        args: [testId]
+      });
+    } else {
+      await db.execute({
+        sql: "UPDATE online_tests SET status = 'published', class_id = ? WHERE id = ?",
+        args: [classChoice.classId, testId]
+      });
+    }
 
     return res.json({
       success: true,
@@ -1400,7 +1413,8 @@ app.get('/api/online-tests/:testId/attempts', ...staff, async (req, res) => {
     }
 
     const attemptsRes = await db.execute({
-      sql: `SELECT id, test_id, student_name, device_id, ip_address, score, max_score, status, possible_duplicate, termination_reason, security_violations, submitted_at
+      sql: `SELECT id, test_id, student_id, student_name, device_id, ip_address, score, max_score, status, possible_duplicate, termination_reason, security_violations, submitted_at,
+                   ${studentIdentityColumns('online_test_attempts.student_id', 'online_test_attempts.org_id', '(SELECT class_id FROM online_tests WHERE id = online_test_attempts.test_id)')}
             FROM online_test_attempts
             WHERE test_id = ?
             ORDER BY submitted_at DESC, id DESC`,
@@ -1433,7 +1447,8 @@ app.get('/api/online-tests/:testId/attempts/:attemptId', ...staff, async (req, r
     }
 
     const attemptRes = await db.execute({
-      sql: `SELECT id, test_id, student_name, device_id, ip_address, answers, score, max_score, status, possible_duplicate, diagnostic_report, termination_reason, security_violations, submitted_at
+      sql: `SELECT id, test_id, student_id, student_name, device_id, ip_address, answers, score, max_score, status, possible_duplicate, diagnostic_report, termination_reason, security_violations, submitted_at,
+                   ${studentIdentityColumns('online_test_attempts.student_id', 'online_test_attempts.org_id', '(SELECT class_id FROM online_tests WHERE id = online_test_attempts.test_id)')}
             FROM online_test_attempts
             WHERE id = ? AND test_id = ?`,
       args: [attemptId, testId]
@@ -1708,7 +1723,7 @@ app.get('/api/public/online-tests/:code', async (req, res) => {
     }
 
     const testRes = await db.execute({
-      sql: `SELECT t.id, t.title, t.teacher_id, t.deadline, t.status, t.code, t.audio_path, t.extra_instructions, u.full_name AS teacher_name
+      sql: `SELECT t.id, t.org_id, t.class_id, t.title, t.teacher_id, t.deadline, t.status, t.code, t.audio_path, t.extra_instructions, u.full_name AS teacher_name
             FROM online_tests t
             LEFT JOIN users u ON t.teacher_id = u.id
             WHERE t.code = ? AND t.status = 'published'`,
@@ -1719,6 +1734,9 @@ app.get('/api/public/online-tests/:code', async (req, res) => {
     if (!test) {
       return res.status(404).json({ success: false, error: 'not_found', message: 'Online test not found or not published.' });
     }
+
+    const access = await checkClassAccess(req, { orgId: Number(test.org_id), classId: test.class_id });
+    if (!access.ok) return res.status(access.status).json(access.body);
 
     // Check if deadline has passed
     if (test.deadline) {
@@ -1863,7 +1881,8 @@ app.get('/api/public/online-tests/:code', async (req, res) => {
         audio_url: audioUrl,
         total_questions: totalQuestionsCount,
         sections
-      }
+      },
+      viewer: viewerInfo(access)
     });
   } catch (err) {
     console.error('Error fetching public online test:', err);
@@ -1882,13 +1901,29 @@ app.get('/api/public/online-tests/:code/status', async (req, res) => {
     }
 
     const testRes = await db.execute({
-      sql: "SELECT id FROM online_tests WHERE code = ? AND status = 'published'",
+      sql: "SELECT id, org_id, class_id FROM online_tests WHERE code = ? AND status = 'published'",
       args: [code]
     });
 
     const test = testRes.rows[0];
     if (!test) {
       return res.status(404).json({ success: false, error: 'not_found', message: 'Online test not found.' });
+    }
+
+    // A signed-in student is checked by account, not by device
+    const access = await checkClassAccess(req, { orgId: Number(test.org_id), classId: test.class_id });
+    if (access.ok && access.student) {
+      const mine = await db.execute({
+        sql: 'SELECT id, submitted_at, status FROM online_test_attempts WHERE test_id = ? AND student_id = ? ORDER BY id DESC LIMIT 1',
+        args: [test.id, access.student.id]
+      });
+      const own = mine.rows[0] || null;
+      return res.json({
+        success: true,
+        already_submitted: Boolean(own),
+        hasSubmitted: Boolean(own),
+        attempt: own ? { id: own.id, submitted_at: own.submitted_at, status: own.status } : null
+      });
     }
 
     // A blank, missing, short (< 35 chars), un-hyphenated, or legacy-collided deviceId must never match a lock
@@ -1925,7 +1960,7 @@ app.get('/api/public/online-tests/:code/audio-url', async (req, res) => {
     }
 
     const testRes = await db.execute({
-      sql: "SELECT audio_path FROM online_tests WHERE code = ? AND status = 'published'",
+      sql: "SELECT org_id, class_id, audio_path FROM online_tests WHERE code = ? AND status = 'published'",
       args: [code]
     });
 
@@ -1933,6 +1968,9 @@ app.get('/api/public/online-tests/:code/audio-url', async (req, res) => {
     if (!test || !test.audio_path) {
       return res.status(404).json({ success: false, error: 'no_audio', message: 'Audio track not found for this test.' });
     }
+
+    const access = await checkClassAccess(req, { orgId: Number(test.org_id), classId: test.class_id });
+    if (!access.ok) return res.status(access.status).json(access.body);
 
     const signedUrl = await generateSignedAudioUrl(test.audio_path);
     if (!signedUrl) {
@@ -1970,10 +2008,7 @@ app.post(
         return res.status(400).json({ success: false, error: 'invalid_code', message: 'Test code is required.' });
       }
 
-      const cleanName = (student_name || '').trim();
-      if (!cleanName) {
-        return res.status(400).json({ success: false, error: 'name_required', message: 'Student name is required.' });
-      }
+      let cleanName = (student_name || '').trim();
 
       const cleanTerminationReason = (termination_reason || 'normal').toString().trim();
       let cleanViolations = null;
@@ -1984,7 +2019,7 @@ app.post(
       }
 
       const testRes = await db.execute({
-        sql: "SELECT id, org_id, deadline, status FROM online_tests WHERE code = ? AND status = 'published'",
+        sql: "SELECT id, org_id, class_id, deadline, status FROM online_tests WHERE code = ? AND status = 'published'",
         args: [code]
       });
 
@@ -1993,14 +2028,36 @@ app.post(
         return res.status(404).json({ success: false, error: 'not_found', message: 'Online test not found or not published.' });
       }
 
+      // Class tests: only enrolled students; their account name is what the teacher sees
+      const access = await checkClassAccess(req, { orgId: Number(test.org_id), classId: test.class_id });
+      if (!access.ok) return res.status(access.status).json(access.body);
+      const studentId = access.student ? access.student.id : null;
+      if (access.student) cleanName = access.student.name;
+
+      if (!cleanName) {
+        return res.status(400).json({ success: false, error: 'name_required', message: 'Student name is required.' });
+      }
+
+      if (studentId) {
+        const mine = await db.execute({
+          sql: 'SELECT id FROM online_test_attempts WHERE test_id = ? AND student_id = ? LIMIT 1',
+          args: [test.id, studentId]
+        });
+        if (mine.rows.length) {
+          return res.status(409).json({ success: false, error: 'already_submitted', message: 'You have already submitted this exam.' });
+        }
+      }
+
       // Mid-test grace policy (Option b): A student who legitimately started before the deadline
       // is permitted to complete and submit their in-progress attempt. Link closure applies to new test entries on GET.
 
       const clientIp = getClientIp(req);
       const cleanDeviceId = (device_id || '').trim();
+      // Signed-in students are identified by account, so the per-device lock is for guests only
+      const deviceLock = !studentId && cleanDeviceId && !isInvalidOrCollidedDeviceId(cleanDeviceId) ? cleanDeviceId : null;
 
       // Check device duplicate
-      if (cleanDeviceId && !isInvalidOrCollidedDeviceId(cleanDeviceId)) {
+      if (deviceLock) {
         const existingAttempt = await db.execute({
           sql: 'SELECT id FROM online_test_attempts WHERE test_id = ? AND device_lock = ? LIMIT 1',
           args: [test.id, cleanDeviceId]
@@ -2183,16 +2240,6 @@ app.post(
 
       const initialStatus = hasWritingQuestions ? 'pending_review' : 'graded';
 
-      const optionalUser = await resolveOptionalUser(req);
-      let studentId = null;
-      if (optionalUser && optionalUser.role === 'student') {
-        const member = await db.execute({
-          sql: "SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ? AND role = 'student' AND status = 'active'",
-          args: [test.org_id, optionalUser.id]
-        });
-        if (member.rows.length) studentId = optionalUser.id;
-      }
-
       // The unique (test_id, device_lock) index closes the race between the device check above and this insert
       let insertRes;
       try {
@@ -2205,7 +2252,7 @@ app.post(
             studentId,
             cleanName,
             cleanDeviceId || null,
-            cleanDeviceId && !isInvalidOrCollidedDeviceId(cleanDeviceId) ? cleanDeviceId : null,
+            deviceLock,
             clientIp || null,
             JSON.stringify(gradedAnswers),
             initialObjectiveScore,
