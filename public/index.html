@@ -28,6 +28,7 @@
         </div>
       </div>
       <div class="user-badge">
+        <a href="/app/" class="new-console-link" title="Try the redesigned console">✨ New console</a>
         <span id="user-display">Loading...</span>
         <select id="org-switcher" title="Organization" style="display:none;"></select>
         <button class="admin-btn" id="admin-panel-btn" style="display:none;" onclick="openAdminModal()">⚙️ Authorize
@@ -150,6 +151,7 @@
           class="no-print">
           <div>
             <h2 class="step-title" id="live-portal-title" style="margin-bottom: 4px;">Live Submissions</h2>
+            <div id="portal-release-bar" style="display: none; margin: 4px 0;"></div>
             <div style="display: flex; align-items: center; gap: 8px; margin-top: 2px;">
               <span style="font-size: 12.5px; color: var(--ink-soft);" id="live-portal-deadline-sub"></span>
               <button type="button" class="ghost" id="portal-btn-edit-deadline"
@@ -728,6 +730,7 @@
               <h2 id="ot-submissions-test-title"
                 style="font-family: 'Source Serif 4', serif; font-size: 20px; margin: 0; color: var(--ink);">Test
                 Submissions</h2>
+              <div id="ot-release-bar" style="display: none; margin-top: 6px;"></div>
             </div>
             <div id="ot-submissions-count-badge" class="ot-code-badge" style="font-size: 13px; padding: 5px 12px;">0
               Attempts</div>

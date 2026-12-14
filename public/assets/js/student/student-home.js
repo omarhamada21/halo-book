@@ -156,6 +156,142 @@ async function loadHome() {
   })), emptyText);
 }
 
+// ----------------- MY RESULTS -----------------
+const KIND_LABEL = { homework: '📝 Assignment', listening: '🎧 Listening test', online: '🧪 Online test' };
+// Homework (with its marks) is removed 2 days after the deadline: tell students how long they can look.
+const HOMEWORK_KEEP_MS = 2 * 24 * 60 * 60 * 1000;
+
+function formatDate(iso) {
+  if (!iso) return '';
+  const d = new Date(String(iso).includes('T') ? iso : String(iso).replace(' ', 'T') + 'Z');
+  return isNaN(d.getTime()) ? String(iso) : d.toLocaleDateString();
+}
+
+function lines(text) {
+  return String(text || '')
+    .split(/\n/)
+    .map(l => l.replace(/^\s*[-•]\s*/, '').trim())
+    .filter(l => l && l.toLowerCase() !== 'none');
+}
+
+function listHtml(items) {
+  return items.length ? `<ul>${items.map(i => `<li>${escapeHtml(i)}</li>`).join('')}</ul>` : '<p class="item-sub">Nothing listed.</p>';
+}
+
+function skillsHtml(skills) {
+  if (!skills || !skills.length) return '';
+  return `<h3>What to practise next</h3>` + skills.map(s => `
+    <div class="skill-card">
+      <b>${escapeHtml(s.skill || 'Skill')}</b>${s.sub_skill ? ` · ${escapeHtml(s.sub_skill)}` : ''}${s.question_number ? ` <span class="item-sub">(Q${escapeHtml(s.question_number)})</span>` : ''}
+      ${s.issue ? `<div>${escapeHtml(s.issue)}</div>` : ''}
+      ${s.advice ? `<div class="item-sub">${escapeHtml(s.advice)}</div>` : ''}
+      ${s.practice ? `<div><i>Practice:</i> ${escapeHtml(s.practice)}</div>` : ''}
+    </div>`).join('');
+}
+
+function renderResultDetail(r) {
+  if (r.still_marking) return '<p class="item-sub">Your teacher is still marking this. Check back soon.</p>';
+  let html = `<div class="result-score">${escapeHtml(r.score_display || '—')}</div>`;
+
+  if (r.kind === 'homework') {
+    html += `<h3>Marks by section</h3>${listHtml(lines(r.breakdown))}`;
+    html += `<h3>Mistakes to fix</h3>${listHtml(lines(r.mistakes))}`;
+    const weak = lines(r.weaknesses);
+    if (weak.length) html += `<h3>Areas to improve</h3>${listHtml(weak)}`;
+  }
+
+  if (r.kind === 'online') {
+    if (r.summary) html += `<h3>Overall</h3><p>${escapeHtml(r.summary)}</p>`;
+    const qs = r.questions || [];
+    if (qs.length) {
+      html += '<h3>Question by question</h3>' + qs.map(q => {
+        const cls = q.points_awarded >= q.max_points ? 'full' : q.points_awarded > 0 ? 'part' : 'zero';
+        const answer = typeof q.your_answer === 'object' ? JSON.stringify(q.your_answer) : String(q.your_answer ?? '');
+        return `
+          <div class="q-row ${cls}">
+            <div><b>Q${q.number}</b> · ${escapeHtml(q.points_awarded)}/${escapeHtml(q.max_points)}
+              ${q.section_type ? `<span class="item-sub">(${escapeHtml(q.section_type)})</span>` : ''}</div>
+            ${q.question_type === 'writing' ? '' : `<div class="item-sub">Your answer: ${escapeHtml(answer || '(blank)')}</div>`}
+            ${q.commentary ? `<div>${escapeHtml(q.commentary)}</div>` : ''}
+            ${q.missed && q.missed.length ? `<div class="item-sub">To improve: ${escapeHtml(q.missed.join('; '))}</div>` : ''}
+            ${q.teacher_feedback ? `<div class="teacher-note"><b>Teacher:</b> ${escapeHtml(q.teacher_feedback)}</div>` : ''}
+          </div>`;
+      }).join('');
+    }
+  }
+
+  html += skillsHtml(r.skills);
+  return html;
+}
+
+async function toggleResult(btn) {
+  const item = btn.closest('.item');
+  const existing = item.querySelector('.result-detail');
+  if (existing) {
+    existing.remove();
+    btn.textContent = 'View';
+    return;
+  }
+  const box = document.createElement('div');
+  box.className = 'result-detail';
+  box.innerHTML = '<p class="item-sub">Loading...</p>';
+  item.appendChild(box);
+  btn.textContent = 'Hide';
+  try {
+    const res = await fetchWithRetry(`/api/student/results/${encodeURIComponent(btn.dataset.kind)}/${encodeURIComponent(btn.dataset.id)}`);
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error);
+    box.innerHTML = renderResultDetail(data.result);
+  } catch (err) {
+    box.innerHTML = `<p class="item-sub">${escapeHtml((err && err.message) || 'Could not load this result.')}</p>`;
+  }
+}
+
+async function loadResults() {
+  const el = document.getElementById('results-list');
+  let data;
+  try {
+    const res = await fetchWithRetry('/api/student/results');
+    data = await res.json();
+    if (!data.success) throw new Error(data.error);
+  } catch (_) {
+    el.innerHTML = '<p class="item-sub">Could not load your results. Please refresh in a moment.</p>';
+    return;
+  }
+  const results = data.results || [];
+  if (!results.length) {
+    el.innerHTML = '<p class="item-sub">No results yet. They appear here once your teacher releases them.</p>';
+    return;
+  }
+  el.innerHTML = results.map(r => {
+    const bits = [KIND_LABEL[r.kind] || '', r.class_name, r.submitted_at ? 'Submitted ' + formatDate(r.submitted_at) : ''];
+    if (r.kind === 'homework' && r.due_at) {
+      const until = new Date(new Date(r.due_at).getTime() + HOMEWORK_KEEP_MS);
+      if (!isNaN(until.getTime())) bits.push('Available until ' + until.toLocaleDateString());
+    }
+    const title = r.kind === 'homework' && r.group_title && r.group_title !== r.title ? `${r.group_title} · ${r.title}` : r.title;
+    const score = r.still_marking ? '<span class="tag tag-wait">Being marked</span>' : `<span class="tag tag-done">${escapeHtml(r.score_display || '—')}</span>`;
+    return `
+      <div class="item">
+        <div class="row">
+          <div>
+            <div class="item-title">${escapeHtml(title)}</div>
+            <div class="item-sub">${escapeHtml(bits.filter(Boolean).join(' · '))}</div>
+          </div>
+          <div class="row" style="gap: 6px;">
+            ${score}
+            <button type="button" class="tag tag-view" data-kind="${escapeHtml(r.kind)}" data-id="${escapeHtml(r.id)}">View</button>
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+document.getElementById('results-list').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-kind]');
+  if (btn) toggleResult(btn);
+});
+
 document.getElementById('register-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const msg = document.getElementById('register-msg');
@@ -213,6 +349,7 @@ document.getElementById('logout-btn').addEventListener('click', async () => {
     document.getElementById('welcome').textContent = `Hi, ${data.user.name}`;
     document.getElementById('signed-in').classList.remove('hidden');
     loadHome();
+    loadResults();
   } else {
     document.getElementById('signed-out').classList.remove('hidden');
   }

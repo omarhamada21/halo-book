@@ -25,6 +25,46 @@ function apiFetch(url, options = {}) {
   return fetch(url, { ...options, headers });
 }
 
+// Teacher control: are this assignment's / test's results visible to its students?
+// endpoint receives POST { released: bool }; onChange(newReleasedAt) lets the caller keep its state in step.
+function renderReleaseBar(el, { releasedAt, endpoint, onChange }) {
+  if (!el) return;
+  const released = Boolean(releasedAt);
+  el.innerHTML = `
+    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12.5px;">
+      <span class="pill-badge ${released ? 'pill-green' : 'pill-amber'}">
+        ${released ? '👁️ Results visible to students' : '🔒 Results hidden from students'}
+      </span>
+      <button type="button" class="ghost" style="padding:2px 10px; font-size:11.5px; border-radius:4px;">
+        ${released ? 'Hide results' : '📤 Release results to students'}
+      </button>
+    </div>`;
+  el.style.display = 'block';
+  el.querySelector('button').addEventListener('click', async (e) => {
+    const question = released
+      ? 'Hide these results from students again?'
+      : 'Release these results? Students will see their score and feedback, including your corrections.';
+    if (!confirm(question)) return;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await apiFetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ released: !released })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.error || 'Could not update result visibility.');
+      const next = data.released ? new Date().toISOString() : null;
+      if (typeof onChange === 'function') onChange(next);
+      renderReleaseBar(el, { releasedAt: next, endpoint, onChange });
+    } catch (err) {
+      alert(err.message);
+      btn.disabled = false;
+    }
+  });
+}
+
 function initOrgSwitcher(orgs) {
   userOrgs = (orgs || []).filter(o => o.role === 'admin' || o.role === 'teacher');
   const stored = getSelectedOrgId();
@@ -213,6 +253,13 @@ loadSession()
       if (typeof loadTeacherAssignments === 'function') loadTeacherAssignments();
       if (typeof loadTeacherMcqTests === 'function') loadTeacherMcqTests();
       if (typeof loadTeacherClasses === 'function') loadTeacherClasses();
+
+      // Deep links from the new console (/app): ?mode=<tab> opens that tab, ?admin=1 the user admin panel
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('mode') && typeof switchMode === 'function') switchMode(params.get('mode'));
+      if (params.get('admin') === '1' && ['root', 'admin'].includes(data.user.role) && typeof openAdminModal === 'function') {
+        openAdminModal();
+      }
     }
   })
   .catch((err) => { console.error('Session load failed:', err.message); });

@@ -5,6 +5,7 @@ import { __dirname } from '../../paths.js';
 import { db } from '../../db/client.js';
 import { canManage } from '../../middleware/tenant.js';
 import { ai } from '../../integrations/gemini.js';
+import { safeUploadPath } from '../../integrations/storage.js';
 
 function validateOnlineTestStructure(data) {
   if (!data || typeof data !== 'object') {
@@ -386,9 +387,8 @@ async function evaluateAndDiagnoseAttempt(attemptId, testId) {
                 });
               }
             } else if (typeof imgRef === 'string' && imgRef.trim()) {
-              const cleanRelPath = imgRef.trim().replace(/^\//, '');
-              const localAbsPath = path.join(__dirname, 'public', cleanRelPath);
-              if (fs.existsSync(localAbsPath)) {
+              const localAbsPath = safeUploadPath(imgRef.trim());
+              if (localAbsPath && fs.existsSync(localAbsPath)) {
                 const fileBuf = fs.readFileSync(localAbsPath);
                 const ext = path.extname(localAbsPath).toLowerCase();
                 const mimeType = ext === '.png' ? 'image/png' : 'image/jpeg';

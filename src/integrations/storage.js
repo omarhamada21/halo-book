@@ -128,6 +128,25 @@ async function generateSignedImageUrl(objectKey) {
   return null;
 }
 
+const UPLOADS_ROOT = path.resolve(__dirname, 'public', 'uploads');
+const ALLOWED_S3_PREFIXES = ['mcq-audio/', 'online-tests-audio/', 'online-tests/'];
+
+// Resolves a stored "/uploads/..." reference to an absolute path, or null if it escapes public/uploads.
+function safeUploadPath(ref) {
+  if (typeof ref !== 'string') return null;
+  const idx = ref.indexOf('uploads/');
+  if (idx === -1) return null;
+  const resolved = path.resolve(__dirname, 'public', ref.slice(idx));
+  if (!resolved.startsWith(UPLOADS_ROOT + path.sep)) return null;
+  return resolved;
+}
+
+function isAllowedS3Key(key) {
+  return typeof key === 'string'
+    && !key.split('/').includes('..')
+    && ALLOWED_S3_PREFIXES.some((p) => key.startsWith(p));
+}
+
 async function deleteStorageFiles(fileUrls) {
   if (!Array.isArray(fileUrls) || fileUrls.length === 0) return;
   const s3Keys = [];
@@ -144,7 +163,8 @@ async function deleteStorageFiles(fileUrls) {
         if (bucket && key.startsWith(bucket + '/')) {
           key = key.slice(bucket.length + 1);
         }
-        if (key) s3Keys.push({ Key: key });
+        if (isAllowedS3Key(key)) s3Keys.push({ Key: key });
+        else console.warn('[Storage Cleanup] Refused S3 key outside allowed prefixes:', key);
       } catch (e) {
         console.warn('[Storage Cleanup] Invalid URL:', rawUrl);
       }
@@ -152,9 +172,11 @@ async function deleteStorageFiles(fileUrls) {
     // Handle local disk uploads (/uploads/...)
     else if (rawUrl.startsWith('/uploads/') || rawUrl.includes('uploads/')) {
       try {
-        const idx = rawUrl.indexOf('uploads/');
-        const rel = rawUrl.slice(idx);
-        const localPath = path.join(__dirname, 'public', rel);
+        const localPath = safeUploadPath(rawUrl);
+        if (!localPath) {
+          console.warn('[Storage Cleanup] Refused path outside public/uploads:', rawUrl);
+          continue;
+        }
         if (fs.existsSync(localPath)) {
           fs.unlinkSync(localPath);
           console.log('[Storage Cleanup] Removed local file:', localPath);
@@ -164,7 +186,7 @@ async function deleteStorageFiles(fileUrls) {
       }
     }
     // Handle direct object keys (e.g. online-tests/..., audio/...)
-    else if (!rawUrl.startsWith('.') && !rawUrl.startsWith('/')) {
+    else if (isAllowedS3Key(rawUrl)) {
       s3Keys.push({ Key: rawUrl });
     }
   }
@@ -308,4 +330,4 @@ async function uploadExamImageToFilebaseOrLocal(buffer, index, testId) {
   }
 }
 
-export { getMissingFilebaseEnvVars, getFilebaseEndpoint, uploadAudioToFilebase, generateSignedAudioUrl, generateSignedImageUrl, deleteStorageFiles, deleteAudioFromFilebase, uploadOnlineTestAudioToFilebase, uploadExamImageToFilebaseOrLocal };
+export { safeUploadPath, getMissingFilebaseEnvVars, getFilebaseEndpoint, uploadAudioToFilebase, generateSignedAudioUrl, generateSignedImageUrl, deleteStorageFiles, deleteAudioFromFilebase, uploadOnlineTestAudioToFilebase, uploadExamImageToFilebaseOrLocal };

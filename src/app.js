@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import fs from 'fs';
 import path from 'path';
 import cookieParser from 'cookie-parser';
 import { __dirname } from './paths.js';
@@ -43,7 +44,18 @@ registerOnlineTestRoutes(app);
 
 // Static assets
 const publicDir = path.resolve(__dirname, 'public');
+// The React console's bundles have content hashes in their names, so they can be cached for good
+app.use('/app/assets', express.static(path.join(publicDir, 'app', 'assets'), { immutable: true, maxAge: '1y', fallthrough: false }));
 app.use(express.static(publicDir));
+
+// React console (built from web/ into public/app): every client-side route loads its index.html.
+// Paths with a file extension are real files, so a missing one stays a 404 instead of returning HTML.
+const consoleIndex = path.join(publicDir, 'app', 'index.html');
+app.get(/^\/app(\/.*)?$/, (req, res, next) => {
+  if (path.extname(req.path) || !fs.existsSync(consoleIndex)) return next();
+  res.set('Cache-Control', 'no-cache');
+  res.sendFile(consoleIndex);
+});
 
 app.get('/login', (req, res) => res.sendFile(path.join(publicDir, 'login.html')));
 app.get('/login.html', (req, res) => res.sendFile(path.join(publicDir, 'login.html')));

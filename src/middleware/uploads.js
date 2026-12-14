@@ -39,6 +39,7 @@ const onlineTestUpload = multer({
 });
 
 // Dedicated Manual Option Image Upload Routes (reusable by Online Tests and MCQ builder)
+const OPTION_IMAGE_TYPES = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' };
 const optionImgUpload = multer({
   storage: multer.diskStorage({
     destination: (req, file, cb) => {
@@ -47,10 +48,15 @@ const optionImgUpload = multer({
       cb(null, dir);
     },
     filename: (req, file, cb) => {
-      const ext = path.extname(file.originalname) || '.jpg';
+      // Extension comes from the validated MIME type, never from the uploaded name (blocks .html/.svg).
+      const ext = OPTION_IMAGE_TYPES[file.mimetype] || '.jpg';
       cb(null, `opt_${Date.now()}_${Math.random().toString(36).substring(2, 8)}${ext}`);
     }
   }),
+  fileFilter: (req, file, cb) => {
+    if (OPTION_IMAGE_TYPES[file.mimetype]) return cb(null, true);
+    cb(Object.assign(new Error('Only PNG, JPEG or WebP images are allowed.'), { status: 400 }));
+  },
   limits: { fileSize: 10 * 1024 * 1024 }
 });
 

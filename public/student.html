@@ -24,6 +24,19 @@
   .tag-done { background: #DCFCE7; color: #065F46; }
   .tag-closed { background: #FEE2E2; color: #991B1B; }
   .tag-wait { background: #FEF3C7; color: #92400E; }
+  button.tag { border: none; cursor: pointer; font: inherit; font-size: 12px; }
+  .tag-view { background: #E0E7FF; color: #1E3A8A; font-weight: 600; }
+  .result-detail { margin-top: 10px; padding-top: 10px; border-top: 1px dashed rgba(0,0,0,0.15); font-size: 14px; }
+  .result-detail h3 { font-size: 14px; margin: 12px 0 4px; }
+  .result-detail ul { margin: 4px 0; padding-left: 18px; }
+  .result-detail li { margin-bottom: 4px; }
+  .result-score { font-size: 22px; font-weight: 600; }
+  .q-row { border-left: 3px solid rgba(0,0,0,0.12); padding: 4px 0 4px 10px; margin-bottom: 8px; }
+  .q-row.full { border-left-color: #10B981; }
+  .q-row.part { border-left-color: #F59E0B; }
+  .q-row.zero { border-left-color: #EF4444; }
+  .skill-card { background: #F8FAFC; border-radius: 6px; padding: 8px 10px; margin-bottom: 6px; }
+  .teacher-note { background: #FEF9C3; border-radius: 6px; padding: 6px 8px; margin-top: 4px; }
 </style>
 <link rel="stylesheet" href="/assets/css/theme.css">
 </head>
@@ -77,6 +90,11 @@
     </section>
 
     <div id="load-error" class="msg error"></div>
+
+    <section>
+      <h2 class="section-title">📊 My results</h2>
+      <div id="results-list"><p class="item-sub">Loading...</p></div>
+    </section>
 
     <section>
       <h2 class="section-title">📝 Assignments</h2>

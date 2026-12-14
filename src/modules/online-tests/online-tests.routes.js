@@ -1400,6 +1400,28 @@ app.delete('/api/online-tests/:testId', ...staff, async (req, res) => {
 // ----------------- ONLINE TESTS: TEACHER SUBMISSIONS & OVERRIDE API -----------------
 
 // 11. GET /api/online-tests/:testId/attempts - List student attempts
+// Show or hide this exam's results to students. Body: { released: true|false }
+app.post('/api/online-tests/:testId/release', ...staff, async (req, res) => {
+  try {
+    const testId = parseInt(req.params.testId, 10);
+    if (isNaN(testId) || testId <= 0) {
+      return res.status(400).json({ success: false, error: 'Invalid test ID.' });
+    }
+    const auth = await getAuthoritativeTestOrCheckAuth(testId, req);
+    if (!auth.test) return res.status(auth.status).json({ success: false, error: auth.error });
+
+    const released = req.body && req.body.released !== false;
+    await db.execute({
+      sql: `UPDATE online_tests SET results_released_at = ${released ? "datetime('now')" : 'NULL'} WHERE id = ?`,
+      args: [testId]
+    });
+    return res.json({ success: true, released });
+  } catch (err) {
+    console.error('Error changing online test result release:', err);
+    return res.status(500).json({ success: false, error: 'Failed to update result visibility.' });
+  }
+});
+
 app.get('/api/online-tests/:testId/attempts', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
@@ -1421,9 +1443,15 @@ app.get('/api/online-tests/:testId/attempts', ...staff, async (req, res) => {
       args: [testId]
     });
 
+    const releaseRow = (await db.execute({
+      sql: 'SELECT results_released_at FROM online_tests WHERE id = ?',
+      args: [testId]
+    })).rows[0];
+
     return res.json({
       success: true,
       test_title: auth.test.title,
+      results_released_at: releaseRow ? releaseRow.results_released_at : null,
       attempts: attemptsRes.rows || []
     });
   } catch (err) {
@@ -2048,8 +2076,20 @@ app.post(
         }
       }
 
-      // Mid-test grace policy (Option b): A student who legitimately started before the deadline
-      // is permitted to complete and submit their in-progress attempt. Link closure applies to new test entries on GET.
+      // Mid-test grace policy: a student who started before the deadline may still finish, but only
+      // within a bounded window. Without this, answers could be posted directly at any time after the deadline.
+      if (test.deadline) {
+        const ddl = new Date(test.deadline).getTime();
+        const graceMs = (Number(process.env.ONLINE_TEST_SUBMIT_GRACE_MINUTES) || 180) * 60 * 1000;
+        if (!isNaN(ddl) && Date.now() > ddl + graceMs) {
+          return res.status(403).json({
+            success: false,
+            error: 'deadline_passed',
+            deadline: test.deadline,
+            message: 'This exam has passed its deadline and is closed.'
+          });
+        }
+      }
 
       const clientIp = getClientIp(req);
       const cleanDeviceId = (device_id || '').trim();
@@ -2184,9 +2224,9 @@ app.post(
                 } catch (writeErr) {
                   console.warn('[Essay Photo Save Warning]:', writeErr.message);
                 }
-              } else if (typeof imgData === 'string' && imgData.trim()) {
-                savedEssayImages.push(imgData.trim());
               }
+              // Anything that is not an inline data: image is ignored. Accepting raw paths or keys here
+              // would let a student point the grader and the delete routines at arbitrary files.
             });
           }
 
@@ -2280,9 +2320,8 @@ app.post(
       success: true,
       message: 'Exam submitted successfully.',
       attempt_id: attemptId,
-      status: initialStatus,
-      score: initialObjectiveScore,
-      max_score: maxMarks
+      status: initialStatus
+      // No score here: students see results only once the teacher releases them.
     });
 
     // Trigger non-blocking async background grading for essays and dual diagnostics

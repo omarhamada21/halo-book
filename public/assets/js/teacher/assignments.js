@@ -316,7 +316,7 @@ function renderBundleTabs(tasks) {
 
   tabsContainer.style.display = 'flex';
   tabsContainer.innerHTML = tasks.map(t => `
-    <button type="button" class="ghost ${t.code === activeCode ? 'primary' : ''}" style="margin-left:0; padding:6px 12px; font-size:12.5px; font-weight:600;" onclick="switchActiveTaskTab('${t.code}', '${escapeHtml(t.title)}')">
+    <button type="button" class="ghost ${t.code === activeCode ? 'primary' : ''}" style="margin-left:0; padding:6px 12px; font-size:12.5px; font-weight:600;" data-code="${escapeHtml(t.code)}" data-title="${escapeHtml(t.title)}" onclick="switchActiveTaskTab(this.dataset.code, this.dataset.title)">
       ${escapeHtml(t.title)}
     </button>
   `).join('');

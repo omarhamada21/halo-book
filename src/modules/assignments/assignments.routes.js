@@ -270,7 +270,7 @@ app.get('/api/assignments', ...staff, async (req, res) => {
 
 app.get('/api/assignments/:code/submissions', ...staff, async (req, res) => {
   try {
-    const assignment = await findAssignmentByCode(req, req.params.code, 'id, title, due_at AS deadline, bundle_code');
+    const assignment = await findAssignmentByCode(req, req.params.code, 'id, title, due_at AS deadline, bundle_code, results_released_at');
     if (!assignment) return res.status(404).json({ error: 'Assignment not found.' });
 
     const subsResult = await db.execute({
@@ -401,6 +401,24 @@ app.delete('/api/assignments/:code/submissions/:submissionId', ...staff, async (
   } catch (err) {
     console.error('Error deleting submission by ID:', err);
     return res.status(500).json({ success: false, error: 'Failed to remove submission.' });
+  }
+});
+
+// Show or hide this task's marked results to its students. Body: { released: true|false }
+app.post('/api/assignments/:code/release', ...staff, async (req, res) => {
+  try {
+    const assignment = await findAssignmentByCode(req, req.params.code);
+    if (!assignment) return res.status(404).json({ success: false, error: 'Assignment not found or unauthorized.' });
+
+    const released = req.body && req.body.released !== false;
+    await db.execute({
+      sql: `UPDATE assignments SET results_released_at = ${released ? "datetime('now')" : 'NULL'} WHERE id = ?`,
+      args: [assignment.id]
+    });
+    return res.json({ success: true, released });
+  } catch (err) {
+    console.error('Error changing assignment result release:', err);
+    return res.status(500).json({ success: false, error: 'Failed to update result visibility.' });
   }
 });
 

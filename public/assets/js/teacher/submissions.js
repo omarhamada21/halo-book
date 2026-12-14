@@ -158,7 +158,7 @@ function renderLineList(rawText, idx, fieldName, modePrefix = 'portal') {
     const formatted = line.startsWith('-') ? line : `- ${line}`;
     return `
       <div class="line-item-wrap">
-        <div contenteditable="true" class="line-item editable-line" data-idx="${idx}" data-field="${fieldName}" data-mode="${modePrefix}">${formatted}</div>
+        <div contenteditable="true" class="line-item editable-line" data-idx="${idx}" data-field="${fieldName}" data-mode="${modePrefix}">${escapeHtml(formatted)}</div>
         <button class="line-delete-btn no-print" onclick="deleteLineItem(this, ${idx}, '${fieldName}', '${modePrefix}')" title="Delete item">&times;</button>
       </div>
     `;
@@ -328,11 +328,11 @@ function renderCardsAndSummaryTable(dataList, modePrefix = 'portal') {
             <div class="integrity-pills no-print">${peerPill} ${aiPill} ${webPill} ${dupPill}</div>
           </div>
           ${modePrefix === 'portal' && r.id ? `
-            <button class="line-delete-btn no-print" onclick="deleteStudentSubmission('${r.id}', '${escapeHtml(displayName)}')" title="Delete submission & allow student to resubmit" style="font-size: 15px; color: #DC2626; padding: 2px 4px; cursor: pointer;">🗑️</button>
+            <button class="line-delete-btn no-print" data-sub-id="${escapeHtml(String(r.id))}" data-sub-name="${escapeHtml(displayName)}" onclick="deleteStudentSubmission(this.dataset.subId, this.dataset.subName)" title="Delete submission & allow student to resubmit" style="font-size: 15px; color: #DC2626; padding: 2px 4px; cursor: pointer;">🗑️</button>
           ` : ''}
         </div>
         <small class="summary-score-tag" style="color:var(--pen); font-family:'IBM Plex Mono',monospace; margin-top:2px; display:inline-block;">
-          Total: <span contenteditable="true" class="editable-field" id="${modePrefix}-summary-total-${idx}" data-idx="${idx}" data-field="total_score" data-mode="${modePrefix}">${totalScoreVal}</span> (${r.pageCount || 1} page${r.pageCount > 1 ? 's' : ''})
+          Total: <span contenteditable="true" class="editable-field" id="${modePrefix}-summary-total-${idx}" data-idx="${idx}" data-field="total_score" data-mode="${modePrefix}">${escapeHtml(totalScoreVal)}</span> (${r.pageCount || 1} page${r.pageCount > 1 ? 's' : ''})
         </small>
       </td>
       <td class="col-score-breakdown">
@@ -352,13 +352,13 @@ function renderCardsAndSummaryTable(dataList, modePrefix = 'portal') {
     card.className = 'result-card';
     card.innerHTML = `
       <div class="result-head" data-idx="${idx}" data-mode="${modePrefix}">
-        <div class="badge card-score-badge" id="${modePrefix}-badge-${idx}">${totalScoreVal.split('/')[0]}</div>
+        <div class="badge card-score-badge" id="${modePrefix}-badge-${idx}">${escapeHtml(totalScoreVal.split('/')[0])}</div>
         <div class="result-name" id="${modePrefix}-card-name-${idx}">
           ${escapeHtml(displayName)} ${studentIdentityBadge(r)}
           <span style="font-size:12px; font-weight:normal; color:var(--ink-soft);">(${r.pageCount || 1} page${r.pageCount > 1 ? 's' : ''})</span>
           <div class="integrity-pills" style="margin-top: 3px;">${peerPill} ${aiPill} ${dupPill}</div>
         </div>
-        <div class="result-score card-score-text" id="${modePrefix}-card-score-${idx}">${totalScoreVal}</div>
+        <div class="result-score card-score-text" id="${modePrefix}-card-score-${idx}">${escapeHtml(totalScoreVal)}</div>
       </div>
       <div class="result-body ${isOpen ? 'open' : ''}" id="${modePrefix}-body-${idx}">
         <div class="result-body-inner">
@@ -382,7 +382,7 @@ function renderCardsAndSummaryTable(dataList, modePrefix = 'portal') {
 
           <div class="fb-section fb-score-section">
             <div class="fb-label">Total Score</div>
-            <b id="${modePrefix}-total-score-val-${idx}">${totalScoreVal}</b>
+            <b id="${modePrefix}-total-score-val-${idx}">${escapeHtml(totalScoreVal)}</b>
           </div>
 
           <div class="fb-section">
@@ -493,6 +493,20 @@ document.addEventListener('visibilitychange', () => {
 
 let isPollingActive = false;
 
+// Results views re-poll every few seconds: redraw the release bar only when the item or its state changes.
+function updatePortalReleaseBar(releasedAt, endpoint, key) {
+  const el = document.getElementById('portal-release-bar');
+  if (!el) return;
+  const stateKey = `${key}|${releasedAt ? 1 : 0}`;
+  if (el.dataset.state === stateKey) return;
+  el.dataset.state = stateKey;
+  renderReleaseBar(el, {
+    releasedAt,
+    endpoint,
+    onChange: (next) => { el.dataset.state = `${key}|${next ? 1 : 0}`; }
+  });
+}
+
 async function fetchLiveSubmissions() {
   if (!activeCode || isPollingActive) return;
 
@@ -506,6 +520,11 @@ async function fetchLiveSubmissions() {
     const res = await apiFetch(`/api/assignments/${encodeURIComponent(activeCode)}/submissions`);
     const d = await res.json();
     if (d.success) {
+      updatePortalReleaseBar(
+        d.assignment ? d.assignment.results_released_at : null,
+        `/api/assignments/${encodeURIComponent(activeCode)}/release`,
+        `hw:${activeCode}`
+      );
       const incoming = d.submissions || [];
 
       // Merge poll results without clobbering fields with unsaved-but-pending or recent local edits
@@ -1148,6 +1167,7 @@ async function loadSelectedMcqTest(code) {
     const d = await res.json();
     if (d.success && d.test) {
       activeMcqTestObj = d.test;
+      updatePortalReleaseBar(d.test.results_released_at, `/api/mcq/${d.test.id}/release`, `mcq:${d.test.id}`);
       mcqAttemptsData = d.attempts || [];
       mcqQuestionsData = d.questions || [];
 
@@ -1254,6 +1274,7 @@ async function fetchLiveMcqAttempts() {
     const d = await res.json();
     if (d.success) {
       activeMcqTestObj = d.test;
+      if (d.test) updatePortalReleaseBar(d.test.results_released_at, `/api/mcq/${d.test.id}/release`, `mcq:${d.test.id}`);
       mcqAttemptsData = d.attempts || [];
       mcqQuestionsData = d.questions || [];
 
@@ -1417,7 +1438,7 @@ function renderMcqAttemptsTable(attempts, questions) {
             </div>
             <div class="integrity-pills no-print" style="margin-top: 6px;">${dupPill}</div>
           </div>
-          <button class="line-delete-btn no-print" onclick="deleteMcqAttempt(${att.id}, '${escapeHtml(att.student_name || 'Student')}')" title="Delete attempt & allow student to retake test" style="font-size: 15px; color: #DC2626; padding: 2px 5px; cursor: pointer; background: transparent; border: 1px solid transparent; border-radius: 4px; transition: all 0.2s;">🗑️</button>
+          <button class="line-delete-btn no-print" data-att-name="${escapeHtml(att.student_name || 'Student')}" onclick="deleteMcqAttempt(${Number(att.id)}, this.dataset.attName)" title="Delete attempt & allow student to retake test" style="font-size: 15px; color: #DC2626; padding: 2px 5px; cursor: pointer; background: transparent; border: 1px solid transparent; border-radius: 4px; transition: all 0.2s;">🗑️</button>
         </div>
       </td>
       <td style="vertical-align: top; padding: 12px 14px;" class="mcq-score-col">

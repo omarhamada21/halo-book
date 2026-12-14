@@ -83,7 +83,7 @@ function renderOnlineTestsGrid() {
             </div>
             <h3 class="ot-card-title">${escapeHtml(test.title)}</h3>
           </div>
-          <button class="ghost ghost-danger" style="padding:4px 8px; font-size:12px;" onclick="confirmDeleteOnlineTest(${test.id}, '${escapeHtml(test.title)}')">🗑️</button>
+          <button class="ghost ghost-danger" style="padding:4px 8px; font-size:12px;" data-test-title="${escapeHtml(test.title)}" onclick="confirmDeleteOnlineTest(${Number(test.id)}, this.dataset.testTitle)">🗑️</button>
         </div>
 
         <div class="ot-card-meta">
@@ -1235,6 +1235,11 @@ async function viewOnlineTestSubmissions(testId) {
     const attempts = data.attempts || [];
     if (countBadge) countBadge.innerText = `${attempts.length} Attempt${attempts.length === 1 ? '' : 's'}`;
 
+    renderReleaseBar(document.getElementById('ot-release-bar'), {
+      releasedAt: data.results_released_at,
+      endpoint: `/api/online-tests/${Number(testId)}/release`
+    });
+
     if (attempts.length === 0) {
       if (emptyState) emptyState.style.display = 'block';
       if (tableWrap) tableWrap.style.display = 'none';
@@ -1316,7 +1321,7 @@ function renderSubmissionsTable(attempts, testId) {
           <button class="ghost" style="padding: 6px 10px; font-size: 12px; margin-left:4px;" onclick="printOnlineTestReport(${testId}, ${att.id}, 'feedback')" title="Print Feedback Report (No Marks)">
             📋 Feedback
           </button>
-          <button class="ghost ghost-danger" style="padding: 6px 8px; font-size: 12px; margin-left:4px;" onclick="deleteOnlineTestAttempt(${testId}, ${att.id}, '${escapeHtml(att.student_name || '').replace(/'/g, "\\'")}')" title="Delete Submission & Allow Retake">
+          <button class="ghost ghost-danger" style="padding: 6px 8px; font-size: 12px; margin-left:4px;" data-att-name="${escapeHtml(att.student_name || '')}" onclick="deleteOnlineTestAttempt(${Number(testId)}, ${Number(att.id)}, this.dataset.attName)" title="Delete Submission & Allow Retake">
             🗑️
           </button>
         </td>
@@ -1560,7 +1565,7 @@ function renderAttemptQuestionsBreakdown(testId, attempt) {
             <div class="ot-essay-gallery" style="display:flex; gap:10px; overflow-x:auto; padding-bottom:6px;">
               ${images.map((imgUrl, imgIdx) => `
                 <div class="ot-essay-thumb-card"
-                  onclick="openOnlineTestPhotoLightbox('${escapeHtml(imgUrl)}', ${imgIdx}, ${images.length})"
+                  data-img-url="${escapeHtml(imgUrl)}" onclick="openOnlineTestPhotoLightbox(this.dataset.imgUrl, ${imgIdx}, ${images.length})"
                   style="cursor:pointer; flex:0 0 110px; border:1px solid var(--border); border-radius:6px; overflow:hidden; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,0.06); text-align:center; transition:transform 0.15s ease;"
                   onmouseover="this.style.transform='scale(1.03)'" onmouseout="this.style.transform='scale(1)'">
                   <img src="${escapeHtml(imgUrl)}" alt="Page ${imgIdx + 1}" style="width:110px; height:140px; object-fit:cover; display:block;" />
@@ -1606,8 +1611,8 @@ function renderAttemptQuestionsBreakdown(testId, attempt) {
                 Rubric Evaluation Breakdown
               </span>
               <div style="display:flex; gap:8px;">
-                ${evalObj.content_score !== undefined ? `<span class="ot-code-badge" style="font-size:11.5px;">Content: ${evalObj.content_score}</span>` : ''}
-                ${evalObj.language_score !== undefined ? `<span class="ot-code-badge" style="font-size:11.5px;">Language: ${evalObj.language_score}</span>` : ''}
+                ${evalObj.content_score !== undefined ? `<span class="ot-code-badge" style="font-size:11.5px;">Content: ${escapeHtml(String(evalObj.content_score))}</span>` : ''}
+                ${evalObj.language_score !== undefined ? `<span class="ot-code-badge" style="font-size:11.5px;">Language: ${escapeHtml(String(evalObj.language_score))}</span>` : ''}
               </div>
             </div>
 

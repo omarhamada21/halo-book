@@ -5,6 +5,8 @@
     "main": "server.js",
     "scripts": {
         "start": "node server.js",
+        "build": "npm ci --prefix web --include=dev && npm run build --prefix web",
+        "dev:web": "npm run dev --prefix web",
         "db:migrate": "node tools/db-migrate.mjs",
         "db:import": "node tools/import-legacy.mjs",
         "test:tenancy": "node tests/integration/test_org_isolation.mjs"

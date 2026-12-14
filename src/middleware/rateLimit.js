@@ -1,11 +1,9 @@
 
 // In-Memory Rate Limiting Guard with Proxy IP Resolution
 const rateLimitMap = new Map();
+// req.ip honours app.set('trust proxy', 1): it takes the address added by our own proxy, not the
+// client-supplied left-most X-Forwarded-For entry, which anyone can forge to dodge rate limits.
 function getClientIp(req) {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (forwarded) {
-    return forwarded.split(',')[0].trim();
-  }
   return req.ip || req.socket.remoteAddress || 'unknown';
 }
 

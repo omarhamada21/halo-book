@@ -58,6 +58,14 @@ app.post('/api/admin/users/:id/reset-password', authenticateToken, requireAdmin,
     return res.status(400).json({ error: 'Please provide a valid new password.' });
   }
 
+  const target = await loadTarget(id);
+  if (!target) return res.status(404).json({ error: 'User not found.' });
+  if (target.role === 'root') return res.status(403).json({ error: 'Cannot modify Root user.' });
+  // Only root may reset another admin's password; otherwise any admin could take over a peer.
+  if (target.role === 'admin' && req.user.role !== 'root' && Number(target.id) !== Number(req.user.id)) {
+    return res.status(403).json({ error: 'Only the root user can reset another admin\'s password.' });
+  }
+
   const cleanPassword = newPassword.trim();
   if (!isStrongPassword(cleanPassword)) {
     return res.status(400).json({

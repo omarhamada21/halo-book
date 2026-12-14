@@ -446,7 +446,7 @@ app.get('/api/mcq/:code/attempts', ...staff, async (req, res) => {
     }
 
     const testRes = await db.execute({
-      sql: 'SELECT org_id, id, code, title, audio_path, transcript, deadline, status, teacher_id FROM mcq_tests WHERE code = ?',
+      sql: 'SELECT org_id, id, code, title, audio_path, transcript, deadline, status, teacher_id, results_released_at FROM mcq_tests WHERE code = ?',
       args: [code]
     });
     const test = testRes.rows[0];
@@ -1197,6 +1197,30 @@ app.delete('/api/mcq/:testId/questions/:questionId', ...staff, async (req, res) 
 });
 
 // 5. POST /api/mcq/:testId/publish - Integrity check and publish test
+// Show or hide this test's results to students. Body: { released: true|false }
+app.post('/api/mcq/:testId/release', ...staff, async (req, res) => {
+  try {
+    const testId = parseInt(req.params.testId, 10);
+    if (isNaN(testId) || testId <= 0) return res.status(400).json({ error: 'Invalid test ID format.' });
+
+    const test = (await db.execute({
+      sql: 'SELECT id, org_id, teacher_id FROM mcq_tests WHERE id = ?',
+      args: [testId]
+    })).rows[0];
+    if (!test || !canAccessTest(req, test)) return res.status(404).json({ error: 'MCQ test not found.' });
+
+    const released = req.body && req.body.released !== false;
+    await db.execute({
+      sql: `UPDATE mcq_tests SET results_released_at = ${released ? "datetime('now')" : 'NULL'} WHERE id = ?`,
+      args: [testId]
+    });
+    return res.json({ success: true, released });
+  } catch (err) {
+    console.error('Error changing MCQ result release:', err);
+    return res.status(500).json({ error: 'Failed to update result visibility.' });
+  }
+});
+
 app.post('/api/mcq/:testId/publish', ...staff, async (req, res) => {
   try {
     const testId = parseInt(req.params.testId, 10);
@@ -1274,14 +1298,16 @@ app.post('/api/mcq/:testId/publish', ...staff, async (req, res) => {
       return res.status(404).json({ error: 'Class not found.' });
     }
 
+    // Listening scores are auto-marked, so results start released; the teacher can hide them later.
+    const releaseSql = "results_released_at = COALESCE(results_released_at, datetime('now'))";
     if (classChoice.unchanged) {
       await db.execute({
-        sql: "UPDATE mcq_tests SET status = 'published' WHERE id = ?",
+        sql: `UPDATE mcq_tests SET status = 'published', ${releaseSql} WHERE id = ?`,
         args: [testId]
       });
     } else {
       await db.execute({
-        sql: "UPDATE mcq_tests SET status = 'published', class_id = ? WHERE id = ?",
+        sql: `UPDATE mcq_tests SET status = 'published', class_id = ?, ${releaseSql} WHERE id = ?`,
         args: [classChoice.classId, testId]
       });
     }
@@ -1546,7 +1572,7 @@ app.post(
       const clientIp = getClientIp(req);
 
       const testRes = await db.execute({
-        sql: `SELECT t.id, t.org_id, t.class_id, t.title, t.teacher_id, t.deadline, t.status, t.code, u.full_name as teacher_name
+        sql: `SELECT t.id, t.org_id, t.class_id, t.title, t.teacher_id, t.deadline, t.status, t.code, t.results_released_at, u.full_name as teacher_name
               FROM mcq_tests t
               LEFT JOIN users u ON t.teacher_id = u.id
               WHERE t.code = ? AND t.status = 'published'`,
@@ -1697,7 +1723,8 @@ app.post(
       return res.json({
         success: true,
         message: 'Assessment completed and submitted!',
-        score: scoreString
+        // Shown straight away only while the teacher has results released
+        score: test.results_released_at ? scoreString : null
       });
     } catch (err) {
       console.error('Error submitting MCQ assessment:', err);

@@ -1,0 +1,164 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* ==========================================================================
+   Mimir Marking design system
+   Brand: academic navy (ink / pen), a brighter academic blue for actions and focus,
+   and a gold accent used sparingly. Headings in Source Serif 4, UI in Inter,
+   codes and scores in IBM Plex Mono. Same palette as /assets/css/theme.css.
+   ========================================================================== */
+
+:root {
+  --radius: 0.75rem;
+
+  --background: #F4F7FC;
+  --foreground: #14213D;
+  --card: #FFFFFF;
+  --card-foreground: #14213D;
+  --popover: #FFFFFF;
+  --popover-foreground: #14213D;
+  --primary: #1D3A66;
+  --primary-foreground: #FFFFFF;
+  --secondary: #E9EFFB;
+  --secondary-foreground: #1D3A66;
+  --muted: #EEF2FA;
+  --muted-foreground: #56627C;
+  --accent: #E4EAF6;
+  --accent-foreground: #14213D;
+  --destructive: #DC2626;
+  --border: #DCE3F0;
+  --input: #CFD9EC;
+  --ring: #2F5DA8;
+
+  --brand-blue: #2F5DA8;
+  --brand-gold: #C9A227;
+  --success: #059669;
+  --success-soft: #ECFDF5;
+  --warning: #B45309;
+  --warning-soft: #FFFBEB;
+
+  --chart-1: #1D3A66;
+  --chart-2: #2F5DA8;
+  --chart-3: #4C7BD9;
+  --chart-4: #C9A227;
+  --chart-5: #059669;
+
+  /* Sidebar: the navy "canopy" of the brand */
+  --sidebar: #14213D;
+  --sidebar-foreground: #DCE5F6;
+  --sidebar-primary: #C9A227;
+  --sidebar-primary-foreground: #14213D;
+  --sidebar-accent: rgba(255, 255, 255, 0.08);
+  --sidebar-accent-foreground: #FFFFFF;
+  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --sidebar-ring: #4C7BD9;
+}
+
+.dark {
+  --background: #0B1222;
+  --foreground: #E6ECF8;
+  --card: #111A2E;
+  --card-foreground: #E6ECF8;
+  --popover: #111A2E;
+  --popover-foreground: #E6ECF8;
+  --primary: #7FA3E8;
+  --primary-foreground: #0B1222;
+  --secondary: #1A2540;
+  --secondary-foreground: #DCE5F6;
+  --muted: #172036;
+  --muted-foreground: #95A3BF;
+  --accent: #1C2846;
+  --accent-foreground: #E6ECF8;
+  --destructive: #F87171;
+  --border: #23304D;
+  --input: #2A3858;
+  --ring: #7FA3E8;
+
+  --success: #34D399;
+  --success-soft: rgba(52, 211, 153, 0.12);
+  --warning: #FBBF24;
+  --warning-soft: rgba(251, 191, 36, 0.12);
+
+  --sidebar: #080E1C;
+  --sidebar-foreground: #C9D4EA;
+  --sidebar-accent: rgba(255, 255, 255, 0.06);
+  --sidebar-border: rgba(255, 255, 255, 0.06);
+  --sidebar-primary: hsl(224.3 76.3% 48%);
+  --sidebar-primary-foreground: hsl(0 0% 100%);
+  --sidebar-accent-foreground: hsl(240 4.8% 95.9%);
+  --sidebar-ring: hsl(217.2 91.2% 59.8%);
+}
+
+@theme inline {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Source Serif 4", ui-serif, Georgia, serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-brand-blue: var(--brand-blue);
+  --color-brand-gold: var(--brand-gold);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply bg-background text-foreground font-sans;
+  }
+  h1, h2, h3 {
+    @apply font-serif tracking-tight;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
